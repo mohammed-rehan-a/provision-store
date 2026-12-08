@@ -192,6 +192,7 @@ let latestOrderBanner=null;
 let syncTimer=null;
 let syncInFlight=false;
 let sharedAudioCtx=null;
+let activeBellMaster=null;
 const notifiedOrderIds=new Set();
 
 let state={
@@ -300,55 +301,89 @@ function unlockAudio(){
 document.addEventListener("pointerdown",unlockAudio,{passive:true});
 document.addEventListener("keydown",unlockAudio,{passive:true});
 
+function stopOrderBell(){
+  if(!activeBellMaster) return;
+  try{
+    const ctx=sharedAudioCtx;
+    if(ctx&&activeBellMaster.gain){
+      const t=ctx.currentTime;
+      activeBellMaster.gain.cancelScheduledValues(t);
+      activeBellMaster.gain.setValueAtTime(activeBellMaster.gain.value||0.95,t);
+      activeBellMaster.gain.exponentialRampToValueAtTime(0.0001,t+0.04);
+    }
+    const old=activeBellMaster;
+    setTimeout(()=>{try{old.disconnect()}catch(e){}},60);
+  }catch(e){}
+  activeBellMaster=null;
+}
+
 function playOrderChime(){
   if(!soundEnabled) return;
   try{
     const ctx=getAudioCtx();
     if(!ctx) return;
+    stopOrderBell();
     const now=ctx.currentTime+0.02;
 
-    // Master limiter/compressor so the bell is loud and clear without distortion
+    // Master limiter/compressor so the continuous 5s bell is loud and punchy without clipping
     const comp=ctx.createDynamicsCompressor();
-    comp.threshold.setValueAtTime(-10,now);
-    comp.knee.setValueAtTime(12,now);
-    comp.ratio.setValueAtTime(6,now);
+    comp.threshold.setValueAtTime(-12,now);
+    comp.knee.setValueAtTime(10,now);
+    comp.ratio.setValueAtTime(8,now);
     comp.attack.setValueAtTime(0.002,now);
-    comp.release.setValueAtTime(0.15,now);
+    comp.release.setValueAtTime(0.12,now);
 
     const master=ctx.createGain();
-    master.gain.setValueAtTime(0.95,now);
+    master.gain.setValueAtTime(1.0,now);
+    master.gain.setValueAtTime(1.0,now+4.75);
+    master.gain.exponentialRampToValueAtTime(0.0001,now+5.05);
     comp.connect(master);
     master.connect(ctx.destination);
+    activeBellMaster=master;
 
-    // Metallic bell strike: fundamental + inharmonic bell partials + crisp clapper transient
-    const strikeBell=(t,baseFreq,dur,level)=>{
-      const partials=[
-        [1.0,1.0,1.0],
-        [2.0,0.65,0.85],
-        [2.756,0.48,0.65],
-        [3.98,0.32,0.45],
-        [5.404,0.2,0.3]
-      ];
+    const strikeBell=(t,baseFreq,dur,level,partials)=>{
       partials.forEach(([ratio,amp,decayScale])=>{
         const osc=ctx.createOscillator();
         const gain=ctx.createGain();
         osc.type="sine";
         osc.frequency.setValueAtTime(baseFreq*ratio,t);
         gain.gain.setValueAtTime(0.0001,t);
-        gain.gain.linearRampToValueAtTime(amp*level,t+0.006);
+        gain.gain.linearRampToValueAtTime(amp*level,t+0.004);
         gain.gain.exponentialRampToValueAtTime(0.0001,t+dur*decayScale);
         osc.connect(gain);
         gain.connect(comp);
         osc.start(t);
-        osc.stop(t+dur*decayScale+0.03);
+        osc.stop(t+dur*decayScale+0.02);
       });
     };
 
-    // Classic loud double-ring shop counter bell: RING-RING ... RING-RING!
-    strikeBell(now,1318.5,0.55,0.55);
-    strikeBell(now+0.18,1568.0,0.65,0.62);
-    strikeBell(now+0.55,1318.5,0.55,0.55);
-    strikeBell(now+0.73,1568.0,1.15,0.7);
+    // Distinct metallic bell timbres for continuous 5-second varied ringing
+    const brassBell=[[1.0,1.0,1.0],[2.0,0.68,0.85],[2.756,0.52,0.65],[4.07,0.34,0.45],[5.404,0.22,0.3]];
+    const chimeBell=[[1.0,1.0,1.0],[2.01,0.55,0.9],[3.02,0.42,0.7],[4.98,0.25,0.45]];
+    const templeBell=[[1.0,1.0,1.0],[1.5,0.6,0.85],[2.38,0.55,0.75],[3.41,0.38,0.55],[4.65,0.25,0.35]];
+
+    // 5 full seconds (0.00s -> 5.00s) of continuous ringing across 4 varied bell patterns
+    // 0.00s - 1.25s: Rapid classic shop counter bell trill (1318 Hz <-> 1568 Hz)
+    for(let i=0;i<16;i++){
+      const freq=i%2===0?1318.5:1568.0;
+      strikeBell(now+i*0.075,freq,0.22,0.58,brassBell);
+    }
+    // 1.25s - 2.50s: Higher bright electric bell ring (1661 Hz <-> 1975 Hz)
+    for(let i=0;i<16;i++){
+      const freq=i%2===0?1661.2:1975.5;
+      strikeBell(now+1.25+i*0.075,freq,0.22,0.56,chimeBell);
+    }
+    // 2.50s - 3.75s: Rich 3-tone melodic brass bell cascade (1174 -> 1480 -> 1760 Hz)
+    const triad=[1174.66,1479.98,1760.0,1479.98];
+    for(let i=0;i<13;i++){
+      strikeBell(now+2.50+i*0.095,triad[i%triad.length],0.32,0.62,templeBell);
+    }
+    // 3.75s - 5.00s: Rapid dual-bell climax trill ending with resonant final ring
+    for(let i=0;i<14;i++){
+      const freq=i%2===0?1396.91:1864.66;
+      const isLast=i===13;
+      strikeBell(now+3.75+i*0.08,freq,isLast?0.5:0.22,isLast?0.72:0.6,brassBell);
+    }
   }catch(e){}
 }
 
@@ -488,11 +523,13 @@ function renderAdminAlertBanner(){
     </div>
   </div>`;
   document.getElementById("banner-view").onclick=()=>{
+    stopOrderBell();
     latestOrderBanner=null;
     setTab("orders");
     markAllOrdersSeen();
   };
   document.getElementById("banner-dismiss").onclick=()=>{
+    stopOrderBell();
     latestOrderBanner=null;
     renderAdminAlertBanner();
   };
@@ -717,6 +754,7 @@ document.getElementById("sound-btn").onclick=()=>{
   soundEnabled=!soundEnabled;
   try{localStorage.setItem(SOUND_KEY,soundEnabled?"on":"off")}catch(e){}
   if(soundEnabled) playOrderChime();
+  else stopOrderBell();
   updateChrome();
 };
 
