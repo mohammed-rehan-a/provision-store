@@ -1,0 +1,15 @@
+{
+  "name": "provision-store",
+  "version": "2.0.0",
+  "description": "Full-stack Provision Store app with Buyer & Admin modes and real-time admin order notifications",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.9.0"
+  }
+}

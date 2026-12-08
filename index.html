@@ -1,0 +1,1548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Provision Store: Items, Baskets &amp; Orders</title>
+<meta name="claude:search" content="A full-stack Provision Store app with Buyer and Admin modes, server persistence, and real-time Admin order notifications.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Hind:wght@400;500;600&display=swap">
+<style>
+:root{
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+  --bg:#F2F6F0; --card:#FFFFFF; --ink:#1A2B22; --mute:#5E6F65; --line:#D5DFD6;
+  --green:#2E6B4E; --green-soft:#E3F0E8; --green-ink:#FFFFFF; --gold:#F2B01E; --gold-soft:#FFF1C9; --red:#B83A26; --red-soft:#FCE9E6;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#121B16; --card:#1B2820; --ink:#E8F0EA; --mute:#9DB0A3; --line:#2F4237;
+    --green:#5CB98A; --green-soft:#1F382B; --green-ink:#0E1A13; --gold:#F2B01E; --gold-soft:#3A3014; --red:#F08A76; --red-soft:#3C201C;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#121B16; --card:#1B2820; --ink:#E8F0EA; --mute:#9DB0A3; --line:#2F4237;
+  --green:#5CB98A; --green-soft:#1F382B; --green-ink:#0E1A13; --gold:#F2B01E; --gold-soft:#3A3014; --red:#F08A76; --red-soft:#3C201C;
+  color-scheme:dark;
+}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.45 "Hind",system-ui,sans-serif}
+.wrap{max-width:800px;margin:0 auto;padding:18px 16px 88px}
+
+.topbar{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.brand{min-width:200px;flex:1 1 auto}
+h1{font:800 28px/1.1 "Bricolage Grotesque",system-ui,sans-serif;margin:4px 0 4px;letter-spacing:-.01em}
+.sub{color:var(--mute);margin:0;font-size:15px}
+.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+.role-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:99px;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--card)}
+.role-pill.admin{background:var(--gold-soft);border-color:var(--gold);color:var(--ink)}
+.role-pill.buyer{background:var(--green-soft);border-color:var(--green);color:var(--ink)}
+
+.live-dot{width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block}
+.live-dot.off{background:var(--red)}
+
+.bell-btn{position:relative;border:1px solid var(--line);background:var(--card);border-radius:9px;padding:6px 10px;cursor:pointer;font-weight:600;font-size:14px;display:inline-flex;align-items:center;gap:5px}
+.bell-btn.has-new{border-color:var(--gold);background:var(--gold-soft);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(242,176,30,.45)}50%{box-shadow:0 0 0 6px rgba(242,176,30,0)}}
+
+.alert-banner{background:var(--gold-soft);border:2px solid var(--gold);border-radius:12px;padding:12px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.alert-banner strong{font-family:"Bricolage Grotesque",system-ui,sans-serif;font-size:16px}
+
+.tabs{display:flex;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:16px;overflow-x:auto}
+.tabs button{flex:1 0 auto;border:0;background:none;color:var(--mute);font:600 15px "Hind",sans-serif;padding:9px 12px;border-radius:9px;cursor:pointer;white-space:nowrap}
+.tabs button[aria-selected="true"]{background:var(--green);color:var(--green-ink)}
+.tabs button[hidden]{display:none}
+
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+.panel h2{font:600 17px "Bricolage Grotesque",sans-serif;margin:0 0 10px}
+
+input,select,textarea,button{font:inherit;color:var(--ink)}
+input,select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 10px;min-width:0}
+textarea{width:100%;resize:vertical}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
+
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.between{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.grow{flex:1 1 160px}
+.btn{background:var(--green);color:var(--green-ink);border:0;border-radius:9px;padding:9px 15px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.btn:disabled{opacity:.48;cursor:not-allowed}
+.btn.sm{padding:6px 11px;font-size:14px}
+.btn.ghost{background:none;color:var(--ink);border:1px solid var(--line)}
+.btn.danger{background:none;color:var(--red);border:1px solid var(--line)}
+.btn.gold{background:var(--gold);color:#1A2B22}
+
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.chip{border:1px solid var(--line);background:var(--card);border-radius:99px;padding:5px 13px;cursor:pointer;font-weight:600;font-size:13px}
+.chip[aria-pressed="true"]{background:var(--gold);color:#1A2B22;border-color:var(--gold)}
+
+.item{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.item:first-child{border-top:0}
+.item.oos{opacity:.65}
+.item-info{flex:1 1 170px;min-width:0}
+.name{font-weight:600;word-break:break-word}
+.meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px}
+.unit{color:var(--mute);font-size:14px}
+.price-text{font-weight:600;font-size:15px;white-space:nowrap}
+.rate{width:96px;text-align:right}
+.rate.pending{border-color:var(--gold);background:var(--gold-soft)}
+.x{border:0;background:none;color:var(--red);cursor:pointer;font-size:20px;line-height:1;padding:4px 8px;border-radius:6px}
+.x:hover{background:var(--red-soft)}
+
+.tag{font-size:12px;font-weight:600;background:var(--gold-soft);padding:2px 8px;border-radius:99px;display:inline-block}
+.tag.cat{background:var(--bg);border:1px solid var(--line);color:var(--mute)}
+.tag.oos{background:var(--red-soft);color:var(--red)}
+.tag.ok{background:var(--green-soft);color:var(--green)}
+.tag.new{background:var(--gold);color:#1A2B22}
+
+.stepper{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:9px;background:var(--bg);overflow:hidden}
+.stepper button{border:0;background:none;padding:5px 10px;cursor:pointer;font-weight:700;font-size:16px;line-height:1}
+.stepper button:hover{background:var(--line)}
+.stepper .qty{width:58px;border:0;border-left:1px solid var(--line);border-right:1px solid var(--line);border-radius:0;padding:5px 4px;text-align:center;background:var(--card)}
+.stepper span.qty-ro{min-width:34px;text-align:center;font-weight:600;font-size:14px;padding:0 4px}
+
+.empty{color:var(--mute);padding:16px 0;text-align:center}
+.total{display:flex;justify-content:space-between;align-items:baseline;border-top:2px solid var(--ink);margin-top:10px;padding-top:12px}
+.total b{font:800 28px "Bricolage Grotesque",sans-serif}
+.qty{width:76px;text-align:right}
+.lt{width:88px;text-align:right;font-weight:600}
+.warn{background:var(--gold-soft);border-radius:9px;padding:8px 12px;margin-top:10px;font-size:14px}
+.info{background:var(--green-soft);border-radius:9px;padding:8px 12px;margin-bottom:10px;font-size:14px}
+.scroll{overflow-x:auto}
+
+.order-card{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--bg)}
+.order-card.unseen{border:2px solid var(--gold);background:var(--card)}
+.order-card:last-child{margin-bottom:0}
+.order-lines{margin:8px 0;padding:8px 0;border-top:1px dashed var(--line);border-bottom:1px dashed var(--line);font-size:14px}
+.order-line{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
+
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.48);display:flex;align-items:center;justify-content:center;padding:16px;z-index:100}
+.modal{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;width:100%;max-width:440px;max-height:90vh;overflow-y:auto;box-shadow:0 16px 40px rgba(0,0,0,.25)}
+.modal h2{font:700 20px "Bricolage Grotesque",sans-serif;margin:0 0 8px}
+.field{margin-bottom:10px}
+.field label{display:block;font-size:13px;font-weight:600;color:var(--mute);margin-bottom:4px}
+.field input,.field select{width:100%}
+
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:9px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:200;font-weight:500}
+.toast.on{opacity:1}
+
+@media print{
+  .controls,.tabs,.no-print,.alert-banner{display:none!important}
+  body{background:#fff;color:#000}
+  .panel,.order-card{border:1px solid #ccc;box-shadow:none}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <h1 id="store-title">My Provision Store</h1>
+      <p class="sub" id="store-sub">Browse items, build baskets, and place your order.</p>
+    </div>
+    <div class="controls">
+      <button class="bell-btn" id="notif-bell" hidden title="New order alerts"></button>
+      <button class="btn ghost sm" id="sound-btn" hidden title="Toggle order notification sound"></button>
+      <button class="btn ghost sm" id="theme-btn" title="Switch theme">Theme: Auto</button>
+      <span class="role-pill buyer" id="role-badge">Buyer Mode</span>
+      <button class="btn sm" id="role-btn">Admin Login</button>
+    </div>
+  </div>
+
+  <div id="admin-alert-area"></div>
+
+  <div class="tabs" role="tablist" aria-label="Main sections">
+    <button role="tab" id="t-items" aria-selected="true">Items</button>
+    <button role="tab" id="t-baskets" aria-selected="false">Baskets</button>
+    <button role="tab" id="t-orders" aria-selected="false">Orders</button>
+    <button role="tab" id="t-settings" aria-selected="false" hidden>Settings</button>
+  </div>
+
+  <div id="view"></div>
+</div>
+
+<div id="modal-root"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+const BASKETS_KEY="provision-store-baskets-v2";
+const CLIENT_KEY="provision-store-client-id-v1";
+const THEME_KEY="provision-store-theme-v1";
+const SOUND_KEY="provision-store-sound-v1";
+const UNITS=["kg","g","litre","ml","piece","packet","dozen"];
+const CATEGORIES=["Grains & Pulses","Oil & Spices","Dairy & Essentials","Beverages & Snacks","Household","Other"];
+const ORDER_STATUSES=["Pending","Confirmed","Packed","Ready","Completed","Cancelled"];
+
+let clientId=getClientId();
+let role="buyer";
+let tab="items";
+let itemFilter="all";
+let catFilter="all";
+let searchQ="";
+let orderFilter="all";
+let toastTimer=null;
+let soundEnabled=loadSoundPref();
+let publicES=null;
+let adminES=null;
+let adminStreamConnected=false;
+let latestOrderBanner=null;
+let syncTimer=null;
+let syncInFlight=false;
+const notifiedOrderIds=new Set();
+
+let state={
+  items:[],
+  baskets:[],
+  orders:[],
+  unseenCount:0,
+  settings:{
+    storeName:"My Provision Store",
+    storeSubtitle:"Browse items, build baskets, and place your order.",
+    storePhone:"",
+    storeAddress:"",
+    isDefaultPin:true
+  }
+};
+let curBasket=null;
+
+function uid(){return Math.random().toString(36).slice(2,10)}
+function isAdmin(){return role==="admin"}
+
+function getClientId(){
+  try{
+    let id=localStorage.getItem(CLIENT_KEY);
+    if(!id){id="cli-"+uid()+uid();localStorage.setItem(CLIENT_KEY,id)}
+    return id;
+  }catch(e){return "cli-"+uid()}
+}
+
+function loadSoundPref(){
+  try{return localStorage.getItem(SOUND_KEY)!=="off"}catch(e){return true}
+}
+
+function loadLocalBaskets(defaultBasket,items){
+  const itemIds=new Set(items.map(i=>i.id));
+  try{
+    const raw=localStorage.getItem(BASKETS_KEY);
+    if(raw){
+      const parsed=JSON.parse(raw);
+      if(Array.isArray(parsed)){
+        return parsed.map(b=>({
+          id:String(b.id||uid()),
+          name:String(b.name||"Basket"),
+          lines:Array.isArray(b.lines)?b.lines.filter(l=>itemIds.has(l.itemId)).map(l=>({itemId:l.itemId,qty:Math.max(0.01,Number(l.qty)||1)})):[]
+        }));
+      }
+    }
+  }catch(e){}
+  const seeded=defaultBasket
+    ?[{id:uid(),name:defaultBasket.name||"Every Day Basket",lines:(defaultBasket.lines||[]).filter(l=>itemIds.has(l.itemId))}]
+    :[{id:uid(),name:"Every Day Basket",lines:[]}];
+  saveLocalBaskets(seeded);
+  return seeded;
+}
+
+function saveLocalBaskets(baskets=state.baskets){
+  try{localStorage.setItem(BASKETS_KEY,JSON.stringify(baskets))}catch(e){}
+}
+
+function pruneBasketsToCatalog(){
+  const ids=new Set(state.items.map(i=>i.id));
+  state.baskets.forEach(b=>{b.lines=b.lines.filter(l=>ids.has(l.itemId))});
+  saveLocalBaskets();
+}
+
+async function api(url,opts={}){
+  const res=await fetch(url,{
+    method:opts.method||"GET",
+    headers:Object.assign({"Content-Type":"application/json"},opts.headers||{}),
+    body:opts.body!==undefined?JSON.stringify(opts.body):undefined,
+    credentials:"same-origin"
+  });
+  let data={};
+  try{data=await res.json()}catch(e){}
+  if(!res.ok){
+    const err=new Error(data.error||("Request failed ("+res.status+")"));
+    err.status=res.status;
+    throw err;
+  }
+  return data;
+}
+
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function inr(n){return "₹"+(Math.round(n*100)/100).toLocaleString("en-IN",{minimumFractionDigits:0,maximumFractionDigits:2})}
+function roundQty(n){return Math.round(n*100)/100}
+
+function toast(m){
+  const t=document.getElementById("toast");
+  t.textContent=m;
+  t.classList.add("on");
+  if(toastTimer) clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>t.classList.remove("on"),2200);
+}
+
+function playOrderChime(){
+  if(!soundEnabled) return;
+  try{
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC) return;
+    const ctx=new AC();
+    const now=ctx.currentTime;
+    const playTone=(freq,start,dur)=>{
+      const osc=ctx.createOscillator();
+      const gain=ctx.createGain();
+      osc.type="sine";
+      osc.frequency.setValueAtTime(freq,start);
+      gain.gain.setValueAtTime(0.001,start);
+      gain.gain.exponentialRampToValueAtTime(0.18,start+0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001,start+dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start+dur);
+    };
+    playTone(880,now,0.22);
+    playTone(1174.66,now+0.16,0.34);
+    setTimeout(()=>ctx.close().catch(()=>{}),700);
+  }catch(e){}
+}
+
+function maybeDesktopNotify(order){
+  if(!("Notification" in window)) return;
+  if(Notification.permission==="granted"){
+    try{
+      const n=new Notification(`New Order ${order.id}`,{
+        body:`${order.customerName} · ${order.lines.length} item(s) · ${inr(order.total)} (${order.fulfillment})`,
+        tag:order.id
+      });
+      n.onclick=()=>{window.focus();setTab("orders");markAllOrdersSeen();n.close()};
+    }catch(e){}
+  }
+}
+
+function itemById(id){return state.items.find(i=>i.id===id)}
+function activeBasket(){
+  let b=state.baskets.find(x=>x.id===curBasket)||state.baskets[0]||null;
+  if(b) curBasket=b.id;
+  return b;
+}
+function basketTotals(b){
+  let total=0,missing=0,count=0;
+  b.lines.forEach(l=>{
+    const it=itemById(l.itemId);
+    if(!it) return;
+    count++;
+    if(it.rate==null) missing++;
+    else total+=it.rate*l.qty;
+  });
+  return {total,missing,count};
+}
+
+function copyText(txt,okMsg="Copied to clipboard"){
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(txt).then(()=>toast(okMsg),()=>fallbackCopy(txt,okMsg));
+  }else fallbackCopy(txt,okMsg);
+}
+function fallbackCopy(txt,okMsg){
+  try{
+    const ta=document.createElement("textarea");
+    ta.value=txt;ta.style.position="fixed";ta.style.opacity="0";
+    document.body.appendChild(ta);ta.select();
+    const ok=document.execCommand("copy");
+    document.body.removeChild(ta);
+    toast(ok?okMsg:"Could not copy");
+  }catch(e){toast("Could not copy")}
+}
+
+function applyTheme(t){
+  const root=document.documentElement;
+  if(t==="light"||t==="dark") root.setAttribute("data-theme",t);
+  else root.removeAttribute("data-theme");
+  const btn=document.getElementById("theme-btn");
+  if(btn) btn.textContent="Theme: "+(t==="light"?"Light":t==="dark"?"Dark":"Auto");
+}
+function initTheme(){
+  let t="auto";
+  try{t=localStorage.getItem(THEME_KEY)||"auto"}catch(e){}
+  applyTheme(t);
+  document.getElementById("theme-btn").onclick=()=>{
+    const cur=(()=>{try{return localStorage.getItem(THEME_KEY)||"auto"}catch(e){return "auto"}})();
+    const next=cur==="auto"?"light":cur==="light"?"dark":"auto";
+    try{localStorage.setItem(THEME_KEY,next)}catch(e){}
+    applyTheme(next);
+  };
+}
+
+function updateChrome(){
+  const baseTitle=state.settings.storeName||"My Provision Store";
+  document.getElementById("store-title").textContent=baseTitle;
+  document.title=(isAdmin()&&state.unseenCount>0?`(${state.unseenCount}) New Order! — `:"")+baseTitle;
+  document.getElementById("store-sub").textContent=isAdmin()
+    ?"Admin Mode: add items, update rates, manage stock & receive live orders."
+    :(state.settings.storeSubtitle||"Browse items, build baskets, and place your order.");
+
+  const badge=document.getElementById("role-badge");
+  const rbtn=document.getElementById("role-btn");
+  const bell=document.getElementById("notif-bell");
+  const sbtn=document.getElementById("sound-btn");
+
+  if(isAdmin()){
+    badge.innerHTML=`<span class="live-dot${adminStreamConnected?"":" off"}" title="${adminStreamConnected?"Live order alerts connected":"Reconnecting"}"></span> Admin Mode`;
+    badge.className="role-pill admin";
+    rbtn.textContent="Switch to Buyer";
+    rbtn.className="btn ghost sm";
+
+    bell.hidden=false;
+    bell.className="bell-btn"+(state.unseenCount>0?" has-new":"");
+    bell.textContent=state.unseenCount>0?`🔔 ${state.unseenCount} New`:"🔔 Orders";
+
+    sbtn.hidden=false;
+    sbtn.textContent=soundEnabled?"🔊 Sound On":"🔇 Muted";
+  }else{
+    badge.textContent="Buyer Mode";
+    badge.className="role-pill buyer";
+    rbtn.textContent="Admin Login";
+    rbtn.className="btn sm";
+    bell.hidden=true;
+    sbtn.hidden=true;
+  }
+
+  const b=activeBasket();
+  const bCount=b?b.lines.reduce((acc,l)=>itemById(l.itemId)?acc+1:acc,0):0;
+  document.getElementById("t-baskets").textContent=bCount?`Baskets (${bCount})`:"Baskets";
+
+  const activeOrders=state.orders.filter(o=>o.status!=="Completed"&&o.status!=="Cancelled").length;
+  const orderBadge=isAdmin()&&state.unseenCount>0?`Orders (${state.unseenCount} new)`:(activeOrders?`Orders (${activeOrders})`:"Orders");
+  document.getElementById("t-orders").textContent=orderBadge;
+
+  document.getElementById("t-settings").hidden=!isAdmin();
+  ["items","baskets","orders","settings"].forEach(k=>{
+    const el=document.getElementById("t-"+k);
+    if(el) el.setAttribute("aria-selected",tab===k?"true":"false");
+  });
+
+  renderAdminAlertBanner();
+}
+
+function renderAdminAlertBanner(){
+  const area=document.getElementById("admin-alert-area");
+  if(!isAdmin()||!latestOrderBanner){
+    area.innerHTML="";
+    return;
+  }
+  const o=latestOrderBanner;
+  area.innerHTML=`
+  <div class="alert-banner" role="alert">
+    <div>
+      <strong>New Order Received: ${esc(o.id)}</strong>
+      <div style="font-size:14px">${esc(o.customerName)} · ${o.lines.length} item(s) · <b>${inr(o.total)}</b> (${esc(o.fulfillment)})</div>
+    </div>
+    <div class="row">
+      <button class="btn sm" id="banner-view">View Order</button>
+      <button class="btn ghost sm" id="banner-dismiss">Dismiss</button>
+    </div>
+  </div>`;
+  document.getElementById("banner-view").onclick=()=>{
+    latestOrderBanner=null;
+    setTab("orders");
+    markAllOrdersSeen();
+  };
+  document.getElementById("banner-dismiss").onclick=()=>{
+    latestOrderBanner=null;
+    renderAdminAlertBanner();
+  };
+}
+
+async function markAllOrdersSeen(){
+  if(!isAdmin()||state.unseenCount===0) return;
+  try{
+    await api("/api/orders/mark-seen",{method:"POST"});
+    state.orders.forEach(o=>{o.adminSeen=true});
+    state.unseenCount=0;
+    latestOrderBanner=null;
+    updateChrome();
+    if(tab==="orders") renderOrders();
+  }catch(e){}
+}
+
+function connectPublicStream(){
+  if(publicES) publicES.close();
+  publicES=new EventSource("/api/events");
+  publicES.addEventListener("catalog_updated",e=>{
+    try{
+      const data=JSON.parse(e.data);
+      if(Array.isArray(data.items)){
+        state.items=data.items;
+        pruneBasketsToCatalog();
+        updateChrome();
+        if(tab==="items") renderItems();
+        else if(tab==="baskets") renderBaskets();
+      }
+    }catch(err){}
+  });
+  publicES.addEventListener("settings_updated",e=>{
+    try{
+      const data=JSON.parse(e.data);
+      if(data.settings){
+        state.settings=Object.assign({},state.settings,data.settings);
+        updateChrome();
+      }
+    }catch(err){}
+  });
+  publicES.addEventListener("order_updated",e=>{
+    try{
+      const data=JSON.parse(e.data);
+      const upd=data.order;
+      if(!upd) return;
+      const idx=state.orders.findIndex(o=>o.id===upd.id);
+      if(idx>-1){
+        state.orders[idx]=upd;
+        if(!isAdmin()) toast(`Order ${upd.id} is now ${upd.status}`);
+        updateChrome();
+        if(tab==="orders") renderOrders();
+      }
+    }catch(err){}
+  });
+  publicES.addEventListener("order_deleted",e=>{
+    try{
+      const data=JSON.parse(e.data);
+      state.orders=state.orders.filter(o=>o.id!==data.orderId);
+      updateChrome();
+      if(tab==="orders") renderOrders();
+    }catch(err){}
+  });
+}
+
+function handleIncomingOrder(order,unseenCount){
+  if(!order||!order.id) return;
+  const idx=state.orders.findIndex(o=>o.id===order.id);
+  if(idx===-1) state.orders.unshift(order);
+  else state.orders[idx]=order;
+  if(unseenCount!==undefined) state.unseenCount=Number(unseenCount)||0;
+  if(!notifiedOrderIds.has(order.id)){
+    notifiedOrderIds.add(order.id);
+    latestOrderBanner=order;
+    playOrderChime();
+    maybeDesktopNotify(order);
+    toast(`New order ${order.id} from ${order.customerName}!`);
+  }
+  updateChrome();
+  if(tab==="orders") renderOrders();
+}
+
+function connectAdminStream(){
+  disconnectAdminStream();
+  if(!isAdmin()) return;
+  adminES=new EventSource("/api/admin/events");
+  adminES.onopen=()=>{adminStreamConnected=true;updateChrome()};
+  adminES.onerror=()=>{adminStreamConnected=false;updateChrome()};
+  adminES.addEventListener("init",e=>{
+    adminStreamConnected=true;
+    try{
+      const data=JSON.parse(e.data);
+      state.unseenCount=Number(data.unseenCount)||0;
+      if(state.unseenCount>0&&data.latestOrder&&!data.latestOrder.adminSeen){
+        latestOrderBanner=data.latestOrder;
+      }
+      updateChrome();
+    }catch(err){}
+  });
+  adminES.addEventListener("new_order",e=>{
+    try{
+      const data=JSON.parse(e.data);
+      handleIncomingOrder(data.order,data.unseenCount);
+    }catch(err){}
+  });
+  adminES.addEventListener("orders_seen",()=>{
+    state.orders.forEach(o=>{o.adminSeen=true});
+    state.unseenCount=0;
+    latestOrderBanner=null;
+    updateChrome();
+    if(tab==="orders") renderOrders();
+  });
+  adminES.addEventListener("order_updated",e=>{
+    try{
+      const data=JSON.parse(e.data);
+      state.unseenCount=Number(data.unseenCount)||0;
+      const idx=state.orders.findIndex(o=>o.id===data.order.id);
+      if(idx>-1) state.orders[idx]=data.order;
+      updateChrome();
+      if(tab==="orders") renderOrders();
+    }catch(err){}
+  });
+}
+
+function disconnectAdminStream(){
+  adminStreamConnected=false;
+  if(adminES){adminES.close();adminES=null}
+}
+
+async function syncNow(){
+  if(syncInFlight) return;
+  syncInFlight=true;
+  try{
+    if(isAdmin()){
+      const knownIds=new Set(state.orders.map(o=>o.id));
+      const [ordData,catData]=await Promise.all([
+        api("/api/orders"),
+        api("/api/items")
+      ]);
+      const incomingOrders=ordData.orders||[];
+      const newOnes=incomingOrders.filter(o=>!knownIds.has(o.id)&&!o.adminSeen&&o.status!=="Cancelled");
+      state.orders=incomingOrders;
+      state.unseenCount=Number(ordData.unseenCount)||0;
+      if(Array.isArray(catData.items)){
+        state.items=catData.items;
+        pruneBasketsToCatalog();
+      }
+      if(newOnes.length){
+        newOnes.forEach(o=>handleIncomingOrder(o,state.unseenCount));
+      }else{
+        updateChrome();
+        if(tab==="orders") renderOrders();
+      }
+    }else{
+      const data=await api(`/api/bootstrap?clientId=${encodeURIComponent(clientId)}`);
+      const prevStatuses=new Map(state.orders.map(o=>[o.id,o.status]));
+      state.items=data.items||state.items;
+      state.orders=data.orders||[];
+      state.settings=Object.assign({},state.settings,data.settings||{});
+      pruneBasketsToCatalog();
+      state.orders.forEach(o=>{
+        const oldStatus=prevStatuses.get(o.id);
+        if(oldStatus&&oldStatus!==o.status) toast(`Order ${o.id} is now ${o.status}`);
+      });
+      updateChrome();
+      if(tab==="orders") renderOrders();
+    }
+  }catch(e){}
+  finally{syncInFlight=false}
+}
+
+function startSyncLoop(){
+  if(syncTimer) clearInterval(syncTimer);
+  const ms=isAdmin()?3000:8000;
+  syncTimer=setInterval(()=>{
+    if(!document.hidden) syncNow();
+  },ms);
+}
+
+async function bootstrap(){
+  try{
+    const data=await api(`/api/bootstrap?clientId=${encodeURIComponent(clientId)}`);
+    role=data.role==="admin"?"admin":"buyer";
+    state.items=data.items||[];
+    state.orders=data.orders||[];
+    state.orders.forEach(o=>notifiedOrderIds.add(o.id));
+    state.unseenCount=Number(data.unseenCount)||0;
+    state.settings=Object.assign({},state.settings,data.settings||{});
+    state.baskets=loadLocalBaskets(data.defaultBasket,state.items);
+    if(!curBasket&&state.baskets[0]) curBasket=state.baskets[0].id;
+    connectPublicStream();
+    if(isAdmin()){
+      connectAdminStream();
+      if(state.unseenCount>0&&state.orders[0]&&!state.orders[0].adminSeen) latestOrderBanner=state.orders[0];
+    }
+    startSyncLoop();
+    updateChrome();
+    render();
+  }catch(err){
+    document.getElementById("view").innerHTML=`<div class="panel"><div class="empty">Unable to reach server. Make sure <code>node server.js</code> is running.</div></div>`;
+  }
+}
+
+function setTab(t){
+  if(t==="settings"&&!isAdmin()) return;
+  tab=t;
+  updateChrome();
+  render();
+}
+
+document.getElementById("t-items").onclick=()=>setTab("items");
+document.getElementById("t-baskets").onclick=()=>setTab("baskets");
+document.getElementById("t-orders").onclick=()=>setTab("orders");
+document.getElementById("t-settings").onclick=()=>setTab("settings");
+
+document.getElementById("notif-bell").onclick=()=>{
+  setTab("orders");
+  markAllOrdersSeen();
+};
+
+document.getElementById("sound-btn").onclick=()=>{
+  soundEnabled=!soundEnabled;
+  try{localStorage.setItem(SOUND_KEY,soundEnabled?"on":"off")}catch(e){}
+  if(soundEnabled) playOrderChime();
+  updateChrome();
+};
+
+document.getElementById("role-btn").onclick=async()=>{
+  if(isAdmin()){
+    try{await api("/api/admin/logout",{method:"POST"})}catch(e){}
+    role="buyer";
+    latestOrderBanner=null;
+    state.unseenCount=0;
+    disconnectAdminStream();
+    if(tab==="settings") tab="items";
+    if(itemFilter==="pending"||itemFilter==="oos") itemFilter="all";
+    const data=await api(`/api/orders?clientId=${encodeURIComponent(clientId)}`).catch(()=>({orders:[]}));
+    state.orders=data.orders||[];
+    startSyncLoop();
+    updateChrome();
+    render();
+    toast("Switched to Buyer Mode");
+  }else{
+    openAdminLoginModal();
+  }
+};
+
+function closeModal(){document.getElementById("modal-root").innerHTML=""}
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&document.getElementById("modal-root").innerHTML!=="") closeModal();
+});
+
+function openAdminLoginModal(){
+  const root=document.getElementById("modal-root");
+  root.innerHTML=`
+  <div class="modal-backdrop" id="m-bg">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title">
+      <h2 id="m-title">Admin Login</h2>
+      <p class="sub" style="margin-bottom:12px">Enter the store Admin PIN to add items, manage rates, and receive live order alerts.${state.settings.isDefaultPin?' <br><b>Default PIN:</b> <code>1234</code>':""}</p>
+      <div class="field">
+        <label for="pin-inp">Admin PIN</label>
+        <input id="pin-inp" type="password" inputmode="numeric" placeholder="Enter PIN" autocomplete="off">
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px">
+        <button class="btn ghost" id="m-cancel">Cancel</button>
+        <button class="btn" id="m-ok">Unlock Admin</button>
+      </div>
+    </div>
+  </div>`;
+  const inp=document.getElementById("pin-inp");
+  inp.focus();
+  const submit=async()=>{
+    try{
+      await api("/api/admin/login",{method:"POST",body:{pin:inp.value}});
+      closeModal();
+      role="admin";
+      const boot=await api(`/api/bootstrap?clientId=${encodeURIComponent(clientId)}`);
+      state.items=boot.items||state.items;
+      state.orders=boot.orders||[];
+      state.orders.forEach(o=>notifiedOrderIds.add(o.id));
+      state.unseenCount=Number(boot.unseenCount)||0;
+      state.settings=Object.assign({},state.settings,boot.settings||{});
+      connectAdminStream();
+      startSyncLoop();
+      if(state.unseenCount>0&&state.orders[0]&&!state.orders[0].adminSeen){
+        latestOrderBanner=state.orders[0];
+        playOrderChime();
+      }
+      updateChrome();
+      render();
+      toast("Admin Mode unlocked");
+    }catch(err){
+      toast(err.message||"Incorrect PIN");
+      inp.select();
+    }
+  };
+  document.getElementById("m-ok").onclick=submit;
+  document.getElementById("m-cancel").onclick=closeModal;
+  document.getElementById("m-bg").onclick=e=>{if(e.target.id==="m-bg")closeModal()};
+  inp.onkeydown=e=>{if(e.key==="Enter")submit()};
+}
+
+function addToActiveBasket(itemId,delta){
+  const it=itemById(itemId);
+  if(!it) return;
+  if(!it.inStock&&delta>0){toast("Item is out of stock");return}
+  let b=activeBasket();
+  if(!b){
+    b={id:uid(),name:"My Basket",lines:[]};
+    state.baskets.push(b);
+    curBasket=b.id;
+  }
+  const line=b.lines.find(l=>l.itemId===itemId);
+  if(line){
+    const next=roundQty(line.qty+delta);
+    if(next<=0){
+      b.lines=b.lines.filter(l=>l.itemId!==itemId);
+      toast(`Removed ${it.name} from ${b.name}`);
+    }else line.qty=next;
+  }else if(delta>0){
+    b.lines.push({itemId,qty:delta});
+    toast(`Added ${it.name} to ${b.name}`);
+  }
+  saveLocalBaskets();
+  updateChrome();
+  if(tab==="items") renderItemsList();
+  else if(tab==="baskets") renderBaskets();
+}
+
+function getFilteredItems(){
+  const q=searchQ.trim().toLowerCase();
+  return state.items.filter(i=>{
+    if(q&&!i.name.toLowerCase().includes(q)&&!i.category.toLowerCase().includes(q)) return false;
+    if(catFilter!=="all"&&i.category!==catFilter) return false;
+    if(isAdmin()){
+      if(itemFilter==="pending"&&i.rate!=null) return false;
+      if(itemFilter==="oos"&&i.inStock) return false;
+    }else{
+      if(itemFilter==="instock"&&!i.inStock) return false;
+      if(itemFilter==="priced"&&i.rate==null) return false;
+    }
+    return true;
+  });
+}
+
+function renderItems(){
+  const admin=isAdmin();
+  const pend=state.items.filter(i=>i.rate==null).length;
+  const oosCount=state.items.filter(i=>!i.inStock).length;
+  const inStockCount=state.items.filter(i=>i.inStock).length;
+  const pricedCount=state.items.filter(i=>i.rate!=null).length;
+  const b=activeBasket();
+
+  let html="";
+  if(admin){
+    html+=`
+    <div class="panel" id="admin-add-panel">
+      <h2>Add an item</h2>
+      <div class="row">
+        <input id="n-name" class="grow" placeholder="Item name, e.g. Moong Dal" aria-label="Item name">
+        <select id="n-cat" aria-label="Category">${CATEGORIES.map(c=>`<option>${esc(c)}</option>`).join("")}</select>
+        <select id="n-unit" aria-label="Unit">${UNITS.map(u=>`<option>${esc(u)}</option>`).join("")}</select>
+        <input id="n-rate" class="rate" inputmode="decimal" placeholder="₹ rate" aria-label="Rate (optional)">
+        <button class="btn" id="n-add">Add item</button>
+      </div>
+      <div class="unit" style="margin-top:6px">Leave the rate empty to mark it as pending and set it later.</div>
+    </div>`;
+  }else if(b){
+    const {total,count}=basketTotals(b);
+    html+=`
+    <div class="info between">
+      <span>Shopping for <b>${esc(b.name)}</b> (${count} item${count===1?"":"s"} · ${inr(total)})</span>
+      <button class="btn sm" id="go-basket">View Basket</button>
+    </div>`;
+  }
+
+  html+=`
+  <div class="panel">
+    <div class="row" style="margin-bottom:10px">
+      <input id="search" class="grow" placeholder="Search items or categories" value="${esc(searchQ)}" aria-label="Search items">
+      <select id="cat-select" aria-label="Filter by category">
+        <option value="all"${catFilter==="all"?" selected":""}>All categories</option>
+        ${CATEGORIES.map(c=>`<option value="${esc(c)}"${catFilter===c?" selected":""}>${esc(c)}</option>`).join("")}
+      </select>
+    </div>
+    <div class="chips" id="item-chips">
+      <button class="chip" data-f="all" aria-pressed="${itemFilter==="all"}">All (${state.items.length})</button>
+      ${admin
+        ?`<button class="chip" data-f="pending" aria-pressed="${itemFilter==="pending"}">Rate pending (${pend})</button>
+          <button class="chip" data-f="oos" aria-pressed="${itemFilter==="oos"}">Out of stock (${oosCount})</button>`
+        :`<button class="chip" data-f="instock" aria-pressed="${itemFilter==="instock"}">In stock (${inStockCount})</button>
+          <button class="chip" data-f="priced" aria-pressed="${itemFilter==="priced"}">Priced (${pricedCount})</button>`}
+    </div>
+    <div id="items-list"></div>
+  </div>`;
+
+  document.getElementById("view").innerHTML=html;
+
+  if(!admin&&document.getElementById("go-basket")){
+    document.getElementById("go-basket").onclick=()=>setTab("baskets");
+  }
+  if(admin){
+    const add=async()=>{
+      if(!isAdmin()) return;
+      const nameEl=document.getElementById("n-name");
+      const name=nameEl.value.trim();
+      if(!name){toast("Enter an item name");nameEl.focus();return}
+      const rawRate=document.getElementById("n-rate").value.trim();
+      try{
+        const data=await api("/api/items",{
+          method:"POST",
+          body:{
+            name,
+            category:document.getElementById("n-cat").value,
+            unit:document.getElementById("n-unit").value,
+            rate:rawRate===""?null:rawRate
+          }
+        });
+        state.items=data.items;
+        renderItems();
+        toast("Item added");
+      }catch(err){toast(err.message)}
+    };
+    document.getElementById("n-add").onclick=add;
+    document.getElementById("n-name").onkeydown=e=>{if(e.key==="Enter")add()};
+    document.getElementById("n-rate").onkeydown=e=>{if(e.key==="Enter")add()};
+  }
+
+  document.getElementById("search").oninput=e=>{searchQ=e.target.value;renderItemsList()};
+  document.getElementById("cat-select").onchange=e=>{catFilter=e.target.value;renderItemsList()};
+  document.querySelectorAll("#item-chips [data-f]").forEach(btn=>{
+    btn.onclick=()=>{
+      itemFilter=btn.dataset.f;
+      document.querySelectorAll("#item-chips [data-f]").forEach(c=>c.setAttribute("aria-pressed",c===btn?"true":"false"));
+      renderItemsList();
+    };
+  });
+
+  renderItemsList();
+}
+
+function renderItemsList(){
+  const container=document.getElementById("items-list");
+  if(!container) return;
+  const admin=isAdmin();
+  const list=getFilteredItems();
+  const b=activeBasket();
+
+  if(!list.length){
+    container.innerHTML=`<div class="empty">${state.items.length?"No items match your filters.":"No items in the store yet."+(admin?" Add your first item above.":"")}</div>`;
+    return;
+  }
+
+  if(admin){
+    container.innerHTML=list.map(i=>`
+      <div class="item${i.inStock?"":" oos"}">
+        <div class="item-info">
+          <div class="name">${esc(i.name)}</div>
+          <div class="meta">
+            <span class="unit">per ${esc(i.unit)}</span>
+            <span class="tag cat">${esc(i.category)}</span>
+            ${i.inStock?"":'<span class="tag oos">Out of stock</span>'}
+          </div>
+        </div>
+        <input class="rate ${i.rate==null?"pending":""}" inputmode="decimal" data-rate="${i.id}" value="${i.rate==null?"":i.rate}" placeholder="Set rate" aria-label="Rate for ${esc(i.name)}">
+        <button class="btn ghost sm" data-edit="${i.id}">Edit</button>
+        <button class="x" data-del="${i.id}" aria-label="Delete ${esc(i.name)}">×</button>
+      </div>`).join("");
+
+    container.querySelectorAll("[data-rate]").forEach(inp=>{
+      inp.onchange=async()=>{
+        if(!isAdmin()) return;
+        const raw=inp.value.trim();
+        try{
+          const data=await api(`/api/items/${encodeURIComponent(inp.dataset.rate)}`,{
+            method:"PATCH",
+            body:{rate:raw===""?null:raw}
+          });
+          state.items=data.items;
+          renderItems();
+          toast("Rate saved");
+        }catch(err){
+          toast(err.message);
+          const it=itemById(inp.dataset.rate);
+          inp.value=it&&it.rate!=null?it.rate:"";
+        }
+      };
+    });
+
+    container.querySelectorAll("[data-edit]").forEach(btn=>{
+      btn.onclick=()=>{if(isAdmin()) openEditItemModal(btn.dataset.edit)};
+    });
+
+    container.querySelectorAll("[data-del]").forEach(btn=>{
+      btn.onclick=async()=>{
+        if(!isAdmin()) return;
+        if(btn.dataset.armed==="1"){
+          try{
+            const data=await api(`/api/items/${encodeURIComponent(btn.dataset.del)}`,{method:"DELETE"});
+            state.items=data.items;
+            pruneBasketsToCatalog();
+            updateChrome();
+            renderItems();
+            toast("Item deleted");
+          }catch(err){toast(err.message)}
+        }else{
+          btn.dataset.armed="1";
+          btn.textContent="Delete?";
+          btn.style.fontSize="13px";
+          setTimeout(()=>{
+            if(document.body.contains(btn)&&btn.dataset.armed==="1"){
+              delete btn.dataset.armed;
+              btn.textContent="×";
+              btn.style.fontSize="";
+            }
+          },2500);
+        }
+      };
+    });
+  }else{
+    container.innerHTML=list.map(i=>{
+      const line=b?b.lines.find(l=>l.itemId===i.id):null;
+      const inBasketQty=line?line.qty:0;
+      return `
+      <div class="item${i.inStock?"":" oos"}">
+        <div class="item-info">
+          <div class="name">${esc(i.name)}</div>
+          <div class="meta">
+            <span class="tag cat">${esc(i.category)}</span>
+            ${i.inStock?"":'<span class="tag oos">Out of stock</span>'}
+            ${i.rate==null?'<span class="tag">Price on request</span>':""}
+          </div>
+        </div>
+        <span class="price-text">${i.rate==null?"Rate pending":inr(i.rate)+" / "+esc(i.unit)}</span>
+        ${inBasketQty>0
+          ?`<div class="stepper">
+              <button type="button" data-step="${i.id}" data-d="-1" aria-label="Decrease ${esc(i.name)}">−</button>
+              <span class="qty-ro">${inBasketQty} ${esc(i.unit)}</span>
+              <button type="button" data-step="${i.id}" data-d="1" aria-label="Increase ${esc(i.name)}"${i.inStock?"":" disabled"}>+</button>
+            </div>`
+          :`<button class="btn sm" data-addb="${i.id}"${i.inStock?"":" disabled"}>${i.inStock?"+ Add":"Unavailable"}</button>`}
+      </div>`;
+    }).join("");
+
+    container.querySelectorAll("[data-addb]").forEach(btn=>btn.onclick=()=>addToActiveBasket(btn.dataset.addb,1));
+    container.querySelectorAll("[data-step]").forEach(btn=>btn.onclick=()=>addToActiveBasket(btn.dataset.step,Number(btn.dataset.d)));
+  }
+}
+
+function openEditItemModal(itemId){
+  if(!isAdmin()) return;
+  const it=itemById(itemId);
+  if(!it) return;
+  const root=document.getElementById("modal-root");
+  root.innerHTML=`
+  <div class="modal-backdrop" id="m-bg">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="e-title">
+      <h2 id="e-title">Edit Item</h2>
+      <div class="field">
+        <label for="e-name">Item Name</label>
+        <input id="e-name" value="${esc(it.name)}">
+      </div>
+      <div class="field">
+        <label for="e-cat">Category</label>
+        <select id="e-cat">${CATEGORIES.map(c=>`<option${c===it.category?" selected":""}>${esc(c)}</option>`).join("")}</select>
+      </div>
+      <div class="row">
+        <div class="field grow">
+          <label for="e-unit">Unit</label>
+          <select id="e-unit">${UNITS.map(u=>`<option${u===it.unit?" selected":""}>${esc(u)}</option>`).join("")}</select>
+        </div>
+        <div class="field grow">
+          <label for="e-rate">Rate (₹)</label>
+          <input id="e-rate" inputmode="decimal" value="${it.rate==null?"":it.rate}" placeholder="Leave empty if pending">
+        </div>
+      </div>
+      <div class="field">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--ink)">
+          <input type="checkbox" id="e-stock" style="width:auto"${it.inStock?" checked":""}>
+          In stock (available for buyers)
+        </label>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button class="btn ghost" id="e-cancel">Cancel</button>
+        <button class="btn" id="e-save">Save Changes</button>
+      </div>
+    </div>
+  </div>`;
+  document.getElementById("e-cancel").onclick=closeModal;
+  document.getElementById("m-bg").onclick=e=>{if(e.target.id==="m-bg")closeModal()};
+  document.getElementById("e-save").onclick=async()=>{
+    if(!isAdmin()) return;
+    const rawRate=document.getElementById("e-rate").value.trim();
+    try{
+      const data=await api(`/api/items/${encodeURIComponent(it.id)}`,{
+        method:"PATCH",
+        body:{
+          name:document.getElementById("e-name").value.trim(),
+          category:document.getElementById("e-cat").value,
+          unit:document.getElementById("e-unit").value,
+          rate:rawRate===""?null:rawRate,
+          inStock:document.getElementById("e-stock").checked
+        }
+      });
+      state.items=data.items;
+      closeModal();
+      renderItems();
+      toast("Item updated");
+    }catch(err){toast(err.message)}
+  };
+}
+
+function renderBaskets(){
+  const b=activeBasket();
+  const avail=b?state.items.filter(i=>i.inStock&&!b.lines.some(l=>l.itemId===i.id)):[];
+  const admin=isAdmin();
+  let html=`
+  <div class="panel">
+    <h2>New basket</h2>
+    <div class="row">
+      <input id="b-name" class="grow" placeholder="e.g. Monthly Ration, Festival Pack" aria-label="Basket name">
+      <button class="btn" id="b-add">Create basket</button>
+    </div>
+  </div>`;
+
+  if(!b){
+    html+=`<div class="panel"><div class="empty">No baskets yet. Create one above.</div></div>`;
+  }else{
+    const {total,missing}=basketTotals(b);
+    html+=`
+    <div class="chips">${state.baskets.map(x=>`<button class="chip" data-b="${x.id}" aria-pressed="${x.id===b.id}">${esc(x.name)}</button>`).join("")}</div>
+    <div class="panel">
+      <div class="row" style="margin-bottom:8px">
+        <input id="b-rename" class="grow" value="${esc(b.name)}" aria-label="Basket name" style="font-weight:600">
+        <button class="btn danger sm" id="b-del">Delete basket</button>
+      </div>
+      <div class="scroll">
+      ${b.lines.length?b.lines.map(l=>{
+        const it=itemById(l.itemId);
+        if(!it) return "";
+        return`
+        <div class="item${it.inStock?"":" oos"}">
+          <div class="item-info">
+            <div class="name">${esc(it.name)} ${it.rate==null?'<span class="tag">rate pending</span>':""} ${it.inStock?"":'<span class="tag oos">out of stock</span>'}</div>
+            <div class="unit">${it.rate==null?"":inr(it.rate)+" per "+esc(it.unit)}</div>
+          </div>
+          <div class="stepper">
+            <button type="button" data-qdec="${it.id}" aria-label="Decrease ${esc(it.name)}">−</button>
+            <input class="qty" inputmode="decimal" data-q="${it.id}" value="${l.qty}" aria-label="Quantity of ${esc(it.name)} in ${esc(it.unit)}">
+            <button type="button" data-qinc="${it.id}" aria-label="Increase ${esc(it.name)}">+</button>
+          </div>
+          <span class="unit">${esc(it.unit)}</span>
+          <span class="lt">${it.rate==null?"–":inr(it.rate*l.qty)}</span>
+          <button class="x" data-rm="${it.id}" aria-label="Remove ${esc(it.name)}">×</button>
+        </div>`;
+      }).join(""):`<div class="empty">This basket is empty. Add items from the Items tab or below.</div>`}
+      </div>
+      <div class="total"><span>Basket total</span><b>${inr(total)}</b></div>
+      ${missing?`<div class="warn">${missing} item${missing>1?"s have":" has"} no rate yet, so the total is an estimate.${admin?" Set rates in the Items tab.":" Store admin will confirm pending rates."}</div>`:""}
+      <div class="row" style="margin-top:12px;justify-content:space-between">
+        <div class="row">
+          <button class="btn ghost sm" id="b-copy"${b.lines.length?"":" disabled"}>Copy list</button>
+          <button class="btn ghost sm" id="b-clear"${b.lines.length?"":" disabled"}>Clear items</button>
+        </div>
+        <button class="btn gold" id="b-order"${b.lines.length?"":" disabled"}>Place Order</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Add item to this basket</h2>
+      ${avail.length?`<div class="row">
+        <select id="a-item" class="grow" aria-label="Item">${avail.map(i=>`<option value="${i.id}">${esc(i.name)} (${i.rate==null?"rate pending":inr(i.rate)} / ${esc(i.unit)})</option>`).join("")}</select>
+        <input id="a-qty" class="qty" inputmode="decimal" value="1" aria-label="Quantity">
+        <button class="btn" id="a-add">Add</button>
+      </div>`:`<div class="empty">${state.items.length?"Every available store item is already in this basket.":"No store items available right now."}</div>`}
+    </div>`;
+  }
+
+  document.getElementById("view").innerHTML=html;
+
+  const create=()=>{
+    const inp=document.getElementById("b-name");
+    const n=inp.value.trim();
+    if(!n){toast("Enter a basket name");inp.focus();return}
+    const nb={id:uid(),name:n,lines:[]};
+    state.baskets.push(nb);
+    curBasket=nb.id;
+    saveLocalBaskets();
+    updateChrome();
+    renderBaskets();
+    toast("Basket created");
+  };
+  document.getElementById("b-add").onclick=create;
+  document.getElementById("b-name").onkeydown=e=>{if(e.key==="Enter")create()};
+  if(!b) return;
+
+  document.querySelectorAll("[data-b]").forEach(c=>c.onclick=()=>{curBasket=c.dataset.b;updateChrome();renderBaskets()});
+  document.getElementById("b-rename").onchange=e=>{const v=e.target.value.trim();if(v){b.name=v;saveLocalBaskets();updateChrome();renderBaskets()}};
+
+  const del=document.getElementById("b-del");
+  del.onclick=()=>{
+    if(del.dataset.armed==="1"){
+      state.baskets=state.baskets.filter(x=>x.id!==b.id);
+      curBasket=state.baskets[0]?state.baskets[0].id:null;
+      saveLocalBaskets();
+      updateChrome();
+      renderBaskets();
+      toast("Basket deleted");
+    }else{
+      del.dataset.armed="1";
+      del.textContent="Tap again to confirm";
+      setTimeout(()=>{if(document.body.contains(del)&&del.dataset.armed==="1"){delete del.dataset.armed;del.textContent="Delete basket"}},2500);
+    }
+  };
+
+  document.querySelectorAll("[data-q]").forEach(inp=>inp.onchange=()=>{
+    const l=b.lines.find(x=>x.itemId===inp.dataset.q);
+    if(!l) return;
+    const v=parseFloat(inp.value);
+    l.qty=isNaN(v)||v<=0?1:roundQty(v);
+    saveLocalBaskets();
+    renderBaskets();
+  });
+  document.querySelectorAll("[data-qdec]").forEach(btn=>btn.onclick=()=>addToActiveBasket(btn.dataset.qdec,-1));
+  document.querySelectorAll("[data-qinc]").forEach(btn=>btn.onclick=()=>addToActiveBasket(btn.dataset.qinc,1));
+  document.querySelectorAll("[data-rm]").forEach(x=>x.onclick=()=>{
+    b.lines=b.lines.filter(l=>l.itemId!==x.dataset.rm);
+    saveLocalBaskets();
+    updateChrome();
+    renderBaskets();
+  });
+
+  const a=document.getElementById("a-add");
+  if(a) a.onclick=()=>{
+    const v=parseFloat(document.getElementById("a-qty").value);
+    b.lines.push({itemId:document.getElementById("a-item").value,qty:isNaN(v)||v<=0?1:roundQty(v)});
+    saveLocalBaskets();
+    updateChrome();
+    renderBaskets();
+    toast("Added to basket");
+  };
+
+  document.getElementById("b-clear").onclick=()=>{
+    if(!b.lines.length) return;
+    b.lines=[];
+    saveLocalBaskets();
+    updateChrome();
+    renderBaskets();
+    toast("Basket cleared");
+  };
+
+  document.getElementById("b-copy").onclick=()=>{
+    const {total,missing}=basketTotals(b);
+    const txt=b.name+"\n"+b.lines.map(l=>{
+      const it=itemById(l.itemId);
+      return it?`${it.name}: ${l.qty} ${it.unit}`+(it.rate==null?" (rate pending)":` = ${inr(it.rate*l.qty)}`):"";
+    }).filter(Boolean).join("\n")+"\nTotal: "+inr(total)+(missing?` (${missing} item(s) rate pending)`:"");
+    copyText(txt,"Basket list copied");
+  };
+
+  document.getElementById("b-order").onclick=()=>{if(b.lines.length) openCheckoutModal(b)};
+}
+
+function openCheckoutModal(b){
+  const {total,missing}=basketTotals(b);
+  const root=document.getElementById("modal-root");
+  root.innerHTML=`
+  <div class="modal-backdrop" id="m-bg">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="c-title">
+      <h2 id="c-title">Place Order — ${esc(b.name)}</h2>
+      <div class="field">
+        <label for="o-cname">Your Name *</label>
+        <input id="o-cname" placeholder="Enter your name" required>
+      </div>
+      <div class="field">
+        <label for="o-phone">Phone Number</label>
+        <input id="o-phone" type="tel" inputmode="tel" placeholder="Optional, for order updates">
+      </div>
+      <div class="field">
+        <label for="o-fulfill">Order Type</label>
+        <select id="o-fulfill">
+          <option value="Pickup">Store Pickup</option>
+          <option value="Delivery">Home Delivery</option>
+        </select>
+      </div>
+      <div class="field" id="o-addr-wrap" hidden>
+        <label for="o-addr">Delivery Address</label>
+        <textarea id="o-addr" rows="2" placeholder="House no., street, landmark"></textarea>
+      </div>
+      <div class="field">
+        <label for="o-notes">Notes (optional)</label>
+        <input id="o-notes" placeholder="e.g. Pack pulses separately">
+      </div>
+      <div class="field">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--ink)">
+          <input type="checkbox" id="o-clear" style="width:auto" checked>
+          Clear basket items after placing order
+        </label>
+      </div>
+      <div class="total" style="margin-top:6px">
+        <span>Estimated Total (${b.lines.length} items)</span>
+        <b>${inr(total)}</b>
+      </div>
+      ${missing?`<div class="warn">${missing} item(s) have pending rates and are not included in the estimate.</div>`:""}
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button class="btn ghost" id="c-cancel">Cancel</button>
+        <button class="btn gold" id="c-submit">Confirm Order</button>
+      </div>
+    </div>
+  </div>`;
+
+  const fulfillEl=document.getElementById("o-fulfill");
+  const addrWrap=document.getElementById("o-addr-wrap");
+  fulfillEl.onchange=()=>{addrWrap.hidden=fulfillEl.value!=="Delivery"};
+  document.getElementById("o-cname").focus();
+  document.getElementById("c-cancel").onclick=closeModal;
+  document.getElementById("m-bg").onclick=e=>{if(e.target.id==="m-bg")closeModal()};
+
+  document.getElementById("c-submit").onclick=async()=>{
+    const btn=document.getElementById("c-submit");
+    btn.disabled=true;
+    try{
+      const data=await api("/api/orders",{
+        method:"POST",
+        body:{
+          clientId,
+          customerName:document.getElementById("o-cname").value.trim(),
+          customerPhone:document.getElementById("o-phone").value.trim(),
+          fulfillment:fulfillEl.value,
+          address:document.getElementById("o-addr").value.trim(),
+          notes:document.getElementById("o-notes").value.trim(),
+          basketName:b.name,
+          lines:b.lines
+        }
+      });
+      if(!state.orders.some(o=>o.id===data.order.id)) state.orders.unshift(data.order);
+      if(document.getElementById("o-clear").checked){
+        b.lines=[];
+        saveLocalBaskets();
+      }
+      closeModal();
+      setTab("orders");
+      toast(`Order ${data.order.id} sent to store!`);
+    }catch(err){
+      btn.disabled=false;
+      toast(err.message||"Failed to place order");
+    }
+  };
+}
+
+function formatDate(iso){
+  try{return new Date(iso).toLocaleString("en-IN",{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"})}
+  catch(e){return iso}
+}
+
+function orderReceiptText(o){
+  const lines=o.lines.map(l=>`${l.name}: ${l.qty} ${l.unit}`+(l.rate==null?" (rate pending)":` @ ${inr(l.rate)} = ${inr(l.lineTotal)}`)).join("\n");
+  return `${state.settings.storeName}\nOrder ${o.id} (${o.status})\nDate: ${formatDate(o.createdAt)}\nCustomer: ${o.customerName}${o.customerPhone?" ("+o.customerPhone+")":""}\nType: ${o.fulfillment}${o.address?" - "+o.address:""}\n---\n${lines}\n---\nTotal: ${inr(o.total)}${o.missingRates?` (+ ${o.missingRates} pending rate item(s))`:""}`;
+}
+
+function renderOrders(){
+  const admin=isAdmin();
+  const list=state.orders.filter(o=>{
+    if(orderFilter==="active") return o.status!=="Completed"&&o.status!=="Cancelled";
+    if(orderFilter==="completed") return o.status==="Completed"||o.status==="Cancelled";
+    return true;
+  });
+
+  const activeCnt=state.orders.filter(o=>o.status!=="Completed"&&o.status!=="Cancelled").length;
+  const doneCnt=state.orders.length-activeCnt;
+  const canAskNotif=admin&&("Notification" in window)&&Notification.permission==="default";
+
+  let html=`
+  <div class="panel">
+    <div class="between" style="margin-bottom:10px">
+      <div class="row">
+        <h2 style="margin:0">${admin?"Store Orders":"My Orders"}</h2>
+        ${admin&&state.unseenCount>0?`<button class="btn gold sm" id="o-mark-seen">Mark all seen (${state.unseenCount})</button>`:""}
+        ${canAskNotif?`<button class="btn ghost sm" id="o-desktop-notif">Enable Browser Alerts</button>`:""}
+      </div>
+      <div class="chips" style="margin:0">
+        <button class="chip" data-of="all" aria-pressed="${orderFilter==="all"}">All (${state.orders.length})</button>
+        <button class="chip" data-of="active" aria-pressed="${orderFilter==="active"}">Active (${activeCnt})</button>
+        <button class="chip" data-of="completed" aria-pressed="${orderFilter==="completed"}">Closed (${doneCnt})</button>
+      </div>
+    </div>
+    ${list.length?list.map(o=>`
+      <div class="order-card${admin&&!o.adminSeen?" unseen":""}">
+        <div class="between">
+          <div>
+            ${admin&&!o.adminSeen?'<span class="tag new">NEW</span> ':""}
+            <b>${esc(o.id)}</b> · <span>${esc(o.customerName)}</span>
+            ${o.customerPhone?`<span class="unit">(${esc(o.customerPhone)})</span>`:""}
+            <div class="unit">${formatDate(o.createdAt)} · ${esc(o.fulfillment)}${o.address?" — "+esc(o.address):""}</div>
+          </div>
+          <div class="row">
+            ${admin
+              ?`<select data-ost="${o.id}" aria-label="Status for ${esc(o.id)}">${ORDER_STATUSES.map(s=>`<option${s===o.status?" selected":""}>${s}</option>`).join("")}</select>`
+              :`<span class="tag ${o.status==="Completed"?"ok":o.status==="Cancelled"?"oos":""}">${esc(o.status)}</span>`}
+          </div>
+        </div>
+        <div class="order-lines">
+          ${o.lines.map(l=>`
+            <div class="order-line">
+              <span>${esc(l.name)} — ${l.qty} ${esc(l.unit)}</span>
+              <span>${l.rate==null?"rate pending":inr(l.lineTotal)}</span>
+            </div>`).join("")}
+          ${o.notes?`<div class="unit" style="margin-top:4px">Note: ${esc(o.notes)}</div>`:""}
+        </div>
+        <div class="between">
+          <b>Total: ${inr(o.total)}${o.missingRates?` <span class="tag">${o.missingRates} pending</span>`:""}</b>
+          <div class="row no-print">
+            <button class="btn ghost sm" data-ocopy="${o.id}">Copy Receipt</button>
+            <button class="btn ghost sm" data-oreorder="${o.id}">Reorder</button>
+            ${admin?`<button class="btn danger sm" data-odel="${o.id}">Delete</button>`:""}
+          </div>
+        </div>
+      </div>`).join("")
+    :`<div class="empty">No orders yet. Build a basket and click "Place Order" to submit one.</div>`}
+  </div>`;
+
+  document.getElementById("view").innerHTML=html;
+
+  if(document.getElementById("o-mark-seen")){
+    document.getElementById("o-mark-seen").onclick=markAllOrdersSeen;
+  }
+  if(document.getElementById("o-desktop-notif")){
+    document.getElementById("o-desktop-notif").onclick=async()=>{
+      const p=await Notification.requestPermission();
+      toast(p==="granted"?"Browser alerts enabled":"Browser alerts "+p);
+      renderOrders();
+    };
+  }
+
+  document.querySelectorAll("[data-of]").forEach(btn=>btn.onclick=()=>{orderFilter=btn.dataset.of;renderOrders()});
+
+  if(admin){
+    document.querySelectorAll("[data-ost]").forEach(sel=>{
+      sel.onchange=async()=>{
+        if(!isAdmin()) return;
+        try{
+          const data=await api(`/api/orders/${encodeURIComponent(sel.dataset.ost)}`,{
+            method:"PATCH",
+            body:{status:sel.value,adminSeen:true}
+          });
+          const idx=state.orders.findIndex(x=>x.id===data.order.id);
+          if(idx>-1) state.orders[idx]=data.order;
+          state.unseenCount=Number(data.unseenCount)||0;
+          updateChrome();
+          renderOrders();
+          toast(`${data.order.id} marked ${data.order.status}`);
+        }catch(err){toast(err.message)}
+      };
+    });
+
+    document.querySelectorAll("[data-odel]").forEach(btn=>{
+      btn.onclick=async()=>{
+        if(!isAdmin()) return;
+        if(btn.dataset.armed==="1"){
+          try{
+            const data=await api(`/api/orders/${encodeURIComponent(btn.dataset.odel)}`,{method:"DELETE"});
+            state.orders=state.orders.filter(x=>x.id!==btn.dataset.odel);
+            state.unseenCount=Number(data.unseenCount)||0;
+            updateChrome();
+            renderOrders();
+            toast("Order deleted");
+          }catch(err){toast(err.message)}
+        }else{
+          btn.dataset.armed="1";
+          btn.textContent="Confirm?";
+          setTimeout(()=>{if(document.body.contains(btn)&&btn.dataset.armed==="1"){delete btn.dataset.armed;btn.textContent="Delete"}},2500);
+        }
+      };
+    });
+  }
+
+  document.querySelectorAll("[data-ocopy]").forEach(btn=>{
+    btn.onclick=()=>{
+      const o=state.orders.find(x=>x.id===btn.dataset.ocopy);
+      if(o) copyText(orderReceiptText(o),"Receipt copied");
+    };
+  });
+
+  document.querySelectorAll("[data-oreorder]").forEach(btn=>{
+    btn.onclick=()=>{
+      const o=state.orders.find(x=>x.id===btn.dataset.oreorder);
+      if(!o) return;
+      const lines=o.lines.filter(l=>itemById(l.itemId)).map(l=>({itemId:l.itemId,qty:l.qty}));
+      if(!lines.length){toast("Items from this order are no longer in catalog");return}
+      const nb={id:uid(),name:`Reorder ${o.id}`,lines};
+      state.baskets.push(nb);
+      curBasket=nb.id;
+      saveLocalBaskets();
+      setTab("baskets");
+      toast(`Loaded ${o.id} into a new basket`);
+    };
+  });
+}
+
+function renderSettings(){
+  if(!isAdmin()){setTab("items");return}
+  document.getElementById("view").innerHTML=`
+  <div class="panel">
+    <h2>Store Details</h2>
+    <div class="field">
+      <label for="s-name">Store Name</label>
+      <input id="s-name" value="${esc(state.settings.storeName||"")}">
+    </div>
+    <div class="field">
+      <label for="s-sub">Buyer Subtitle</label>
+      <input id="s-sub" value="${esc(state.settings.storeSubtitle||"")}">
+    </div>
+    <div class="field">
+      <label for="s-pin">New Admin PIN (leave blank to keep current)</label>
+      <input id="s-pin" type="password" inputmode="numeric" placeholder="Minimum 4 characters">
+    </div>
+    <button class="btn" id="s-save">Save Settings</button>
+  </div>
+  <div class="panel">
+    <h2>Backup &amp; Reset</h2>
+    <p class="unit" style="margin-top:0">Export store catalog and orders from the server, or restore from a JSON backup.</p>
+    <div class="row">
+      <button class="btn ghost" id="s-export">Export JSON</button>
+      <label class="btn ghost" style="cursor:pointer">Import JSON<input type="file" id="s-import" accept="application/json" hidden></label>
+      <button class="btn danger" id="s-reset">Reset Sample Data</button>
+    </div>
+  </div>`;
+
+  document.getElementById("s-save").onclick=async()=>{
+    if(!isAdmin()) return;
+    const payload={
+      storeName:document.getElementById("s-name").value.trim(),
+      storeSubtitle:document.getElementById("s-sub").value.trim()
+    };
+    const pin=document.getElementById("s-pin").value.trim();
+    if(pin) payload.adminPin=pin;
+    try{
+      const data=await api("/api/settings",{method:"PUT",body:payload});
+      state.settings=Object.assign({},state.settings,data.settings,{isDefaultPin:data.settings.adminPin==="1234"});
+      updateChrome();
+      toast("Settings saved");
+    }catch(err){toast(err.message)}
+  };
+
+  document.getElementById("s-export").onclick=()=>{
+    window.location.href="/api/export";
+  };
+
+  document.getElementById("s-import").onchange=e=>{
+    if(!isAdmin()) return;
+    const file=e.target.files&&e.target.files[0];
+    if(!file) return;
+    const reader=new FileReader();
+    reader.onload=async()=>{
+      try{
+        const parsed=JSON.parse(reader.result);
+        await api("/api/import",{method:"POST",body:parsed});
+        await bootstrap();
+        setTab("settings");
+        toast("Backup restored");
+      }catch(err){toast(err.message||"Invalid JSON backup file")}
+    };
+    reader.readAsText(file);
+  };
+
+  const resetBtn=document.getElementById("s-reset");
+  resetBtn.onclick=async()=>{
+    if(!isAdmin()) return;
+    if(resetBtn.dataset.armed==="1"){
+      try{
+        await api("/api/reset",{method:"POST"});
+        await bootstrap();
+        setTab("settings");
+        toast("Sample data restored");
+      }catch(err){toast(err.message)}
+    }else{
+      resetBtn.dataset.armed="1";
+      resetBtn.textContent="Tap again to confirm reset";
+      setTimeout(()=>{if(document.body.contains(resetBtn)&&resetBtn.dataset.armed==="1"){delete resetBtn.dataset.armed;resetBtn.textContent="Reset Sample Data"}},2500);
+    }
+  };
+}
+
+function render(){
+  if(tab==="items") renderItems();
+  else if(tab==="baskets") renderBaskets();
+  else if(tab==="orders") renderOrders();
+  else if(tab==="settings") renderSettings();
+}
+
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)syncNow()});
+initTheme();
+bootstrap();
+</script>
+</body>
+</html>

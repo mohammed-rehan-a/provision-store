@@ -1,0 +1,686 @@
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+
+const ROOT_DIR = __dirname;
+const DATA_DIR = path.join(ROOT_DIR, "data");
+const DEFAULT_STORE_FILE = path.join(DATA_DIR, "store.json");
+const BLOB_PATHNAME = "provision-store/store.json";
+
+const UNITS = ["kg", "g", "litre", "ml", "piece", "packet", "dozen"];
+const CATEGORIES = ["Grains & Pulses", "Oil & Spices", "Dairy & Essentials", "Beverages & Snacks", "Household", "Other"];
+const ORDER_STATUSES = ["Pending", "Confirmed", "Packed", "Ready", "Completed", "Cancelled"];
+
+function uid() {
+  return crypto.randomBytes(4).toString("hex");
+}
+
+function seedStore() {
+  const base = [
+    ["Rice", "kg", 65, "Grains & Pulses"],
+    ["Toor Dal", "kg", 148, "Grains & Pulses"],
+    ["Atta", "kg", 46, "Grains & Pulses"],
+    ["Sugar", "kg", 44, "Grains & Pulses"],
+    ["Salt", "kg", 25, "Oil & Spices"],
+    ["Sunflower Oil", "litre", 145, "Oil & Spices"],
+    ["Tea Powder", "packet", 120, "Beverages & Snacks"],
+    ["Milk", "litre", 56, "Dairy & Essentials"]
+  ];
+  const items = base.map(([name, unit, rate, category]) => ({
+    id: uid(),
+    name,
+    unit,
+    rate,
+    category,
+    inStock: true
+  }));
+  const qtys = [5, 1, 5, 2, 1, 1, 1, 2];
+  return {
+    items,
+    defaultBasket: {
+      name: "Every Day Basket",
+      lines: items.map((it, i) => ({ itemId: it.id, qty: qtys[i] }))
+    },
+    orders: [],
+    settings: {
+      storeName: "My Provision Store",
+      storeSubtitle: "Browse items, build baskets, and place your order.",
+      storePhone: "",
+      storeAddress: "",
+      adminPin: "1234",
+      nextOrderNum: 1001,
+      sessionEpoch: 1
+    }
+  };
+}
+
+function normalizeStore(raw) {
+  const def = seedStore();
+  const s = raw && typeof raw === "object" ? raw : {};
+  const items = Array.isArray(s.items)
+    ? s.items.map(it => ({
+        id: String(it.id || uid()),
+        name: String(it.name || "Unnamed Item"),
+        unit: UNITS.includes(it.unit) ? it.unit : "kg",
+        rate: it.rate == null || it.rate === "" || isNaN(Number(it.rate))
+          ? null
+          : Math.max(0, Math.round(Number(it.rate) * 100) / 100),
+        category: CATEGORIES.includes(it.category) ? it.category : "Other",
+        inStock: it.inStock === undefined ? true : Boolean(it.inStock)
+      }))
+    : def.items;
+
+  const itemIds = new Set(items.map(i => i.id));
+  const defaultBasket = s.defaultBasket && Array.isArray(s.defaultBasket.lines)
+    ? {
+        name: String(s.defaultBasket.name || "Every Day Basket"),
+        lines: s.defaultBasket.lines
+          .filter(l => itemIds.has(l.itemId))
+          .map(l => ({ itemId: String(l.itemId), qty: Math.max(0.01, Number(l.qty) || 1) }))
+      }
+    : {
+        name: def.defaultBasket.name,
+        lines: items.map((it, i) => ({ itemId: it.id, qty: [5, 1, 5, 2, 1, 1, 1, 2][i] || 1 })).slice(0, 8)
+      };
+
+  const orders = Array.isArray(s.orders)
+    ? s.orders.map(o => ({
+        id: String(o.id || "ORD-" + uid()),
+        clientId: String(o.clientId || ""),
+        createdAt: o.createdAt || new Date().toISOString(),
+        customerName: String(o.customerName || "Customer"),
+        customerPhone: String(o.customerPhone || ""),
+        fulfillment: o.fulfillment === "Delivery" ? "Delivery" : "Pickup",
+        address: String(o.address || ""),
+        notes: String(o.notes || ""),
+        basketName: String(o.basketName || "Basket"),
+        status: ORDER_STATUSES.includes(o.status) ? o.status : "Pending",
+        adminSeen: Boolean(o.adminSeen),
+        lines: Array.isArray(o.lines) ? o.lines : [],
+        total: Number(o.total) || 0,
+        missingRates: Number(o.missingRates) || 0
+      }))
+    : [];
+
+  const settings = Object.assign({}, def.settings, s.settings || {});
+  if (!settings.adminPin || String(settings.adminPin).length < 4) settings.adminPin = "1234";
+  if (!settings.nextOrderNum || isNaN(Number(settings.nextOrderNum))) settings.nextOrderNum = 1001;
+  if (!settings.sessionEpoch || isNaN(Number(settings.sessionEpoch))) settings.sessionEpoch = 1;
+
+  return { items, defaultBasket, orders, settings };
+}
+
+function createStorageAdapter(customFilePath) {
+  const useBlob = !customFilePath && Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
+  const filePath = customFilePath || (process.env.VERCEL ? "/tmp/provision-store.json" : DEFAULT_STORE_FILE);
+
+  async function load() {
+    if (useBlob) {
+      const { get, put } = require("@vercel/blob");
+      try {
+        const res = await get(BLOB_PATHNAME, { access: "private", useCache: false });
+        if (res && res.statusCode === 200 && res.stream) {
+          const text = await new Response(res.stream).text();
+          return normalizeStore(JSON.parse(text));
+        }
+      } catch (err) {
+        if (err && err.name !== "BlobNotFoundError") {
+          console.error("Blob read error, initializing seed if needed:", err.message);
+        }
+      }
+      const fresh = seedStore();
+      await put(BLOB_PATHNAME, JSON.stringify(fresh, null, 2), {
+        access: "private",
+        allowOverwrite: true,
+        contentType: "application/json"
+      });
+      return fresh;
+    }
+
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    try {
+      if (fs.existsSync(filePath)) {
+        return normalizeStore(JSON.parse(fs.readFileSync(filePath, "utf8")));
+      }
+    } catch (err) {}
+    const fresh = seedStore();
+    fs.writeFileSync(filePath, JSON.stringify(fresh, null, 2), "utf8");
+    return fresh;
+  }
+
+  async function save(store) {
+    const jsonText = JSON.stringify(store, null, 2);
+    if (useBlob) {
+      const { put } = require("@vercel/blob");
+      await put(BLOB_PATHNAME, jsonText, {
+        access: "private",
+        allowOverwrite: true,
+        contentType: "application/json"
+      });
+      return;
+    }
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const tmp = filePath + ".tmp";
+    fs.writeFileSync(tmp, jsonText, "utf8");
+    fs.renameSync(tmp, filePath);
+  }
+
+  return { load, save, isBlob: useBlob };
+}
+
+function createHandler(options = {}) {
+  const storage = createStorageAdapter(options.storeFilePath);
+  const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+  // In-memory SSE clients for instant single-instance push
+  const publicClients = new Set();
+  const adminClients = new Set();
+
+  function sendSSE(res, event, data) {
+    try {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    } catch (e) {}
+  }
+
+  function broadcastPublic(event, data) {
+    for (const res of publicClients) sendSSE(res, event, data);
+  }
+
+  function broadcastAdmin(event, data) {
+    for (const res of adminClients) sendSSE(res, event, data);
+  }
+
+  function secretForPin(pin) {
+    return process.env.SESSION_SECRET || ("ps-session-secret-" + String(pin || "1234") + "-v2");
+  }
+
+  function signAdminToken(settings) {
+    const exp = Date.now() + SESSION_TTL_MS;
+    const epoch = Number(settings.sessionEpoch) || 1;
+    const payload = `${exp}.${epoch}`;
+    const sig = crypto.createHmac("sha256", secretForPin(settings.adminPin)).update(payload).digest("hex");
+    return `${payload}.${sig}`;
+  }
+
+  function verifyAdminToken(tok, settings) {
+    if (!tok || typeof tok !== "string") return false;
+    const parts = tok.split(".");
+    if (parts.length !== 3) return false;
+    const [expStr, epochStr, sig] = parts;
+    const exp = Number(expStr);
+    const epoch = Number(epochStr);
+    if (!exp || exp < Date.now()) return false;
+    if (epoch !== (Number(settings.sessionEpoch) || 1)) return false;
+    const expected = crypto.createHmac("sha256", secretForPin(settings.adminPin)).update(`${expStr}.${epochStr}`).digest("hex");
+    if (sig.length !== expected.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  }
+
+  function parseCookies(req) {
+    const header = req.headers.cookie || "";
+    const out = {};
+    header.split(";").forEach(part => {
+      const idx = part.indexOf("=");
+      if (idx > -1) {
+        const k = part.slice(0, idx).trim();
+        const v = part.slice(idx + 1).trim();
+        try {
+          out[k] = decodeURIComponent(v);
+        } catch (e) {
+          out[k] = v;
+        }
+      }
+    });
+    return out;
+  }
+
+  function getAdminToken(req) {
+    const headerToken = req.headers["x-admin-token"];
+    if (headerToken) return String(headerToken);
+    return parseCookies(req).ps_admin_session || null;
+  }
+
+  function isAdminReq(req, store) {
+    return verifyAdminToken(getAdminToken(req), store.settings);
+  }
+
+  function cookieFlags(req) {
+    const isHttps = req.headers["x-forwarded-proto"] === "https";
+    return `HttpOnly; Path=/; SameSite=Lax${isHttps ? "; Secure" : ""}`;
+  }
+
+  function json(res, status, payload, extraHeaders = {}) {
+    const body = JSON.stringify(payload);
+    res.writeHead(status, Object.assign({
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    }, extraHeaders));
+    res.end(body);
+  }
+
+  function readBody(req) {
+    if (req.body && typeof req.body === "object") return Promise.resolve(req.body);
+    return new Promise((resolve, reject) => {
+      let data = "";
+      let size = 0;
+      req.on("data", chunk => {
+        size += chunk.length;
+        if (size > 2 * 1024 * 1024) {
+          reject(new Error("Payload too large"));
+          req.destroy();
+          return;
+        }
+        data += chunk;
+      });
+      req.on("end", () => {
+        if (!data) return resolve({});
+        try {
+          resolve(JSON.parse(data));
+        } catch (e) {
+          reject(new Error("Invalid JSON"));
+        }
+      });
+      req.on("error", reject);
+    });
+  }
+
+  function unseenOrderCount(store) {
+    return store.orders.filter(o => !o.adminSeen && o.status !== "Cancelled").length;
+  }
+
+  function publicSettings(store) {
+    return {
+      storeName: store.settings.storeName,
+      storeSubtitle: store.settings.storeSubtitle,
+      storePhone: store.settings.storePhone,
+      storeAddress: store.settings.storeAddress,
+      isDefaultPin: store.settings.adminPin === "1234"
+    };
+  }
+
+  const MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png"
+  };
+
+  async function handler(req, res) {
+    const parsedUrl = new URL(req.url, "http://localhost");
+    const pathname = parsedUrl.pathname;
+    const method = req.method.toUpperCase();
+
+    try {
+      // Static files first (no storage read needed)
+      if (method === "GET" && !pathname.startsWith("/api/")) {
+        const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+        const resolved = path.resolve(ROOT_DIR, rel);
+        if (!resolved.startsWith(ROOT_DIR) || resolved.startsWith(DATA_DIR) || resolved.includes("server.js")) {
+          res.writeHead(403);
+          res.end("Forbidden");
+          return;
+        }
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+          const ext = path.extname(resolved).toLowerCase();
+          res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+          fs.createReadStream(resolved).pipe(res);
+          return;
+        }
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+
+      const store = await storage.load();
+
+      // --- SSE: Public events ---
+      if (method === "GET" && pathname === "/api/events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          "Connection": "keep-alive"
+        });
+        res.write(": connected\n\n");
+        publicClients.add(res);
+        req.on("close", () => publicClients.delete(res));
+        return;
+      }
+
+      // --- SSE: Admin real-time order notifications ---
+      if (method === "GET" && pathname === "/api/admin/events") {
+        if (!isAdminReq(req, store)) return json(res, 401, { error: "Admin authentication required" });
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          "Connection": "keep-alive"
+        });
+        adminClients.add(res);
+        sendSSE(res, "init", {
+          unseenCount: unseenOrderCount(store),
+          latestOrder: store.orders[0] || null
+        });
+        req.on("close", () => adminClients.delete(res));
+        return;
+      }
+
+      // --- Bootstrap ---
+      if (method === "GET" && pathname === "/api/bootstrap") {
+        const admin = isAdminReq(req, store);
+        const clientId = parsedUrl.searchParams.get("clientId") || "";
+        const orders = admin
+          ? store.orders
+          : store.orders.filter(o => clientId && o.clientId === clientId);
+        return json(res, 200, {
+          role: admin ? "admin" : "buyer",
+          items: store.items,
+          defaultBasket: store.defaultBasket,
+          orders,
+          unseenCount: admin ? unseenOrderCount(store) : 0,
+          settings: admin ? store.settings : publicSettings(store)
+        });
+      }
+
+      // --- Admin Auth ---
+      if (method === "POST" && pathname === "/api/admin/login") {
+        const body = await readBody(req);
+        if (String(body.pin || "") !== String(store.settings.adminPin)) {
+          return json(res, 401, { error: "Incorrect Admin PIN" });
+        }
+        const token = signAdminToken(store.settings);
+        return json(
+          res,
+          200,
+          { ok: true, role: "admin", unseenCount: unseenOrderCount(store) },
+          { "Set-Cookie": `ps_admin_session=${encodeURIComponent(token)}; ${cookieFlags(req)}` }
+        );
+      }
+
+      if (method === "POST" && pathname === "/api/admin/logout") {
+        if (isAdminReq(req, store)) {
+          store.settings.sessionEpoch = (Number(store.settings.sessionEpoch) || 1) + 1;
+          await storage.save(store);
+        }
+        return json(
+          res,
+          200,
+          { ok: true, role: "buyer" },
+          { "Set-Cookie": `ps_admin_session=; Max-Age=0; ${cookieFlags(req)}` }
+        );
+      }
+
+      // --- Items API ---
+      if (method === "GET" && pathname === "/api/items") {
+        return json(res, 200, { items: store.items });
+      }
+
+      if (method === "POST" && pathname === "/api/items") {
+        if (!isAdminReq(req, store)) return json(res, 403, { error: "Admin access required to add items" });
+        const body = await readBody(req);
+        const name = String(body.name || "").trim();
+        if (!name) return json(res, 400, { error: "Item name is required" });
+        const dup = store.items.find(i => i.name.toLowerCase() === name.toLowerCase());
+        if (dup) return json(res, 409, { error: `"${dup.name}" already exists` });
+        const rawRate = body.rate;
+        let rate = null;
+        if (rawRate !== null && rawRate !== undefined && String(rawRate).trim() !== "") {
+          const parsed = Number(rawRate);
+          if (isNaN(parsed) || parsed < 0) return json(res, 400, { error: "Invalid rate" });
+          rate = Math.round(parsed * 100) / 100;
+        }
+        const item = {
+          id: uid(),
+          name,
+          category: CATEGORIES.includes(body.category) ? body.category : "Other",
+          unit: UNITS.includes(body.unit) ? body.unit : "kg",
+          rate,
+          inStock: body.inStock === undefined ? true : Boolean(body.inStock)
+        };
+        store.items.unshift(item);
+        await storage.save(store);
+        broadcastPublic("catalog_updated", { items: store.items });
+        return json(res, 201, { item, items: store.items });
+      }
+
+      if (pathname.startsWith("/api/items/")) {
+        const id = decodeURIComponent(pathname.slice("/api/items/".length));
+        if (!isAdminReq(req, store)) return json(res, 403, { error: "Admin access required" });
+        const idx = store.items.findIndex(i => i.id === id);
+        if (idx === -1) return json(res, 404, { error: "Item not found" });
+
+        if (method === "PATCH") {
+          const body = await readBody(req);
+          const it = store.items[idx];
+          if (body.name !== undefined) {
+            const nextName = String(body.name).trim();
+            if (!nextName) return json(res, 400, { error: "Item name cannot be empty" });
+            const dup = store.items.find(x => x.id !== id && x.name.toLowerCase() === nextName.toLowerCase());
+            if (dup) return json(res, 409, { error: `"${dup.name}" already exists` });
+            it.name = nextName;
+          }
+          if (body.category !== undefined && CATEGORIES.includes(body.category)) it.category = body.category;
+          if (body.unit !== undefined && UNITS.includes(body.unit)) it.unit = body.unit;
+          if (body.inStock !== undefined) it.inStock = Boolean(body.inStock);
+          if (body.rate !== undefined) {
+            if (body.rate === null || String(body.rate).trim() === "") {
+              it.rate = null;
+            } else {
+              const r = Number(body.rate);
+              if (isNaN(r) || r < 0) return json(res, 400, { error: "Invalid rate" });
+              it.rate = Math.round(r * 100) / 100;
+            }
+          }
+          await storage.save(store);
+          broadcastPublic("catalog_updated", { items: store.items });
+          return json(res, 200, { item: it, items: store.items });
+        }
+
+        if (method === "DELETE") {
+          store.items.splice(idx, 1);
+          store.defaultBasket.lines = store.defaultBasket.lines.filter(l => l.itemId !== id);
+          await storage.save(store);
+          broadcastPublic("catalog_updated", { items: store.items });
+          return json(res, 200, { ok: true, items: store.items });
+        }
+      }
+
+      // --- Orders API ---
+      if (method === "GET" && pathname === "/api/orders") {
+        const admin = isAdminReq(req, store);
+        const clientId = parsedUrl.searchParams.get("clientId") || "";
+        const orders = admin
+          ? store.orders
+          : store.orders.filter(o => clientId && o.clientId === clientId);
+        return json(res, 200, { orders, unseenCount: admin ? unseenOrderCount(store) : 0 });
+      }
+
+      if (method === "POST" && pathname === "/api/orders") {
+        const body = await readBody(req);
+        const customerName = String(body.customerName || "").trim();
+        if (!customerName) return json(res, 400, { error: "Customer name is required" });
+        const fulfillment = body.fulfillment === "Delivery" ? "Delivery" : "Pickup";
+        const address = String(body.address || "").trim();
+        if (fulfillment === "Delivery" && !address) {
+          return json(res, 400, { error: "Delivery address is required" });
+        }
+        const rawLines = Array.isArray(body.lines) ? body.lines : [];
+        if (!rawLines.length) return json(res, 400, { error: "Order must contain at least one item" });
+
+        let total = 0;
+        let missingRates = 0;
+        const lines = [];
+        for (const rl of rawLines) {
+          const it = store.items.find(x => x.id === rl.itemId);
+          if (!it) continue;
+          const qty = Math.round(Math.max(0.01, Number(rl.qty) || 1) * 100) / 100;
+          const lineTotal = it.rate == null ? null : Math.round(it.rate * qty * 100) / 100;
+          if (lineTotal == null) missingRates++;
+          else total += lineTotal;
+          lines.push({
+            itemId: it.id,
+            name: it.name,
+            unit: it.unit,
+            qty,
+            rate: it.rate,
+            lineTotal
+          });
+        }
+        if (!lines.length) return json(res, 400, { error: "No valid store items in order" });
+
+        const orderNum = store.settings.nextOrderNum++;
+        const order = {
+          id: "ORD-" + orderNum,
+          clientId: String(body.clientId || ""),
+          createdAt: new Date().toISOString(),
+          customerName,
+          customerPhone: String(body.customerPhone || "").trim(),
+          fulfillment,
+          address,
+          notes: String(body.notes || "").trim(),
+          basketName: String(body.basketName || "Basket"),
+          status: "Pending",
+          adminSeen: false,
+          lines,
+          total: Math.round(total * 100) / 100,
+          missingRates
+        };
+
+        store.orders.unshift(order);
+        await storage.save(store);
+
+        broadcastAdmin("new_order", { order, unseenCount: unseenOrderCount(store) });
+        broadcastPublic("order_created", { orderId: order.id, clientId: order.clientId });
+
+        return json(res, 201, { order });
+      }
+
+      if (method === "POST" && pathname === "/api/orders/mark-seen") {
+        if (!isAdminReq(req, store)) return json(res, 403, { error: "Admin access required" });
+        store.orders.forEach(o => { o.adminSeen = true; });
+        await storage.save(store);
+        broadcastAdmin("orders_seen", { unseenCount: 0 });
+        return json(res, 200, { ok: true, unseenCount: 0 });
+      }
+
+      if (pathname.startsWith("/api/orders/")) {
+        const id = decodeURIComponent(pathname.slice("/api/orders/".length));
+        if (!isAdminReq(req, store)) return json(res, 403, { error: "Admin access required" });
+        const idx = store.orders.findIndex(o => o.id === id);
+        if (idx === -1) return json(res, 404, { error: "Order not found" });
+
+        if (method === "PATCH") {
+          const body = await readBody(req);
+          const o = store.orders[idx];
+          if (body.status !== undefined) {
+            if (!ORDER_STATUSES.includes(body.status)) return json(res, 400, { error: "Invalid status" });
+            o.status = body.status;
+          }
+          if (body.adminSeen !== undefined) o.adminSeen = Boolean(body.adminSeen);
+          else o.adminSeen = true;
+          await storage.save(store);
+          broadcastPublic("order_updated", { order: o });
+          broadcastAdmin("order_updated", { order: o, unseenCount: unseenOrderCount(store) });
+          return json(res, 200, { order: o, unseenCount: unseenOrderCount(store) });
+        }
+
+        if (method === "DELETE") {
+          const removed = store.orders.splice(idx, 1)[0];
+          await storage.save(store);
+          broadcastPublic("order_deleted", { orderId: removed.id });
+          broadcastAdmin("order_deleted", { orderId: removed.id, unseenCount: unseenOrderCount(store) });
+          return json(res, 200, { ok: true, unseenCount: unseenOrderCount(store) });
+        }
+      }
+
+      // --- Settings & Backup (Admin only) ---
+      if (method === "PUT" && pathname === "/api/settings") {
+        if (!isAdminReq(req, store)) return json(res, 403, { error: "Admin access required" });
+        const body = await readBody(req);
+        if (body.storeName !== undefined) store.settings.storeName = String(body.storeName).trim() || "My Provision Store";
+        if (body.storeSubtitle !== undefined) store.settings.storeSubtitle = String(body.storeSubtitle).trim() || "Browse items, build baskets, and place your order.";
+        if (body.storePhone !== undefined) store.settings.storePhone = String(body.storePhone).trim();
+        if (body.storeAddress !== undefined) store.settings.storeAddress = String(body.storeAddress).trim();
+        let headers = {};
+        if (body.adminPin !== undefined) {
+          const pin = String(body.adminPin).trim();
+          if (pin.length < 4) return json(res, 400, { error: "Admin PIN must be at least 4 characters" });
+          store.settings.adminPin = pin;
+          const nextToken = signAdminToken(store.settings);
+          headers["Set-Cookie"] = `ps_admin_session=${encodeURIComponent(nextToken)}; ${cookieFlags(req)}`;
+        }
+        await storage.save(store);
+        broadcastPublic("settings_updated", { settings: publicSettings(store) });
+        return json(res, 200, { settings: store.settings }, headers);
+      }
+
+      if (method === "GET" && pathname === "/api/export") {
+        if (!isAdminReq(req, store)) return json(res, 403, { error: "Admin access required" });
+        return json(res, 200, store, {
+          "Content-Disposition": 'attachment; filename="provision-store-backup.json"'
+        });
+      }
+
+      if (method === "POST" && pathname === "/api/import") {
+        if (!isAdminReq(req, store)) return json(res, 403, { error: "Admin access required" });
+        const body = await readBody(req);
+        if (!body || !Array.isArray(body.items)) return json(res, 400, { error: "Invalid backup payload" });
+        const nextStore = normalizeStore(body);
+        await storage.save(nextStore);
+        broadcastPublic("catalog_updated", { items: nextStore.items });
+        broadcastPublic("settings_updated", { settings: publicSettings(nextStore) });
+        return json(res, 200, { ok: true, unseenCount: unseenOrderCount(nextStore) });
+      }
+
+      if (method === "POST" && pathname === "/api/reset") {
+        if (!isAdminReq(req, store)) return json(res, 403, { error: "Admin access required" });
+        const nextStore = seedStore();
+        await storage.save(nextStore);
+        broadcastPublic("catalog_updated", { items: nextStore.items });
+        broadcastPublic("settings_updated", { settings: publicSettings(nextStore) });
+        return json(res, 200, { ok: true });
+      }
+
+      json(res, 404, { error: "Not found" });
+    } catch (err) {
+      if (err.message === "Invalid JSON" || err.message === "Payload too large") {
+        return json(res, 400, { error: err.message });
+      }
+      console.error("Server error:", err);
+      json(res, 500, { error: "Internal server error" });
+    }
+  }
+
+  handler._heartbeat = setInterval(() => {
+    for (const r of publicClients) {
+      try { r.write(": ping\n\n"); } catch (e) {}
+    }
+    for (const r of adminClients) {
+      try { r.write(": ping\n\n"); } catch (e) {}
+    }
+  }, 25000);
+  if (handler._heartbeat.unref) handler._heartbeat.unref();
+
+  return handler;
+}
+
+function createAppServer(storeFilePath) {
+  const handler = createHandler({ storeFilePath });
+  const server = http.createServer(handler);
+  server.on("close", () => clearInterval(handler._heartbeat));
+  return server;
+}
+
+if (require.main === module) {
+  const PORT = Number(process.env.PORT) || 3000;
+  const server = createAppServer();
+  server.listen(PORT, () => {
+    console.log(`Provision Store server running at http://localhost:${PORT}`);
+  });
+}
+
+module.exports = { createAppServer, createHandler };
