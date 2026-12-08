@@ -43,6 +43,8 @@ function seedStore() {
       lines: items.map((it, i) => ({ itemId: it.id, qty: qtys[i] }))
     },
     orders: [],
+    customers: [],
+    otpChallenges: [],
     settings: {
       storeName: "My Provision Store",
       storeSubtitle: "Browse items, build baskets, and place your order.",
@@ -113,8 +115,29 @@ function normalizeStore(raw) {
           : [],
         total: Number(o.total) || 0,
         originalTotal: o.originalTotal == null ? null : Number(o.originalTotal),
-        missingRates: Number(o.missingRates) || 0
+        missingRates: Number(o.missingRates) || 0,
+        customerId: String(o.customerId || ""),
+        phoneVerified: Boolean(o.phoneVerified),
+        cancelledBy: String(o.cancelledBy || ""),
+        cancelReason: String(o.cancelReason || "")
       }))
+    : [];
+
+  const customers = Array.isArray(s.customers)
+    ? s.customers.map(c => ({
+        id: String(c.id || "cust-" + uid()),
+        name: String(c.name || "Customer"),
+        phone: String(c.phone || ""),
+        passwordHash: String(c.passwordHash || ""),
+        phoneVerified: Boolean(c.phoneVerified),
+        address: String(c.address || ""),
+        createdAt: c.createdAt || new Date().toISOString()
+      }))
+    : [];
+
+  const nowMs = Date.now();
+  const otpChallenges = Array.isArray(s.otpChallenges)
+    ? s.otpChallenges.filter(ch => ch && Number(ch.expiresAt) > nowMs)
     : [];
 
   const settings = Object.assign({}, def.settings, s.settings || {});
@@ -122,7 +145,7 @@ function normalizeStore(raw) {
   if (!settings.nextOrderNum || isNaN(Number(settings.nextOrderNum))) settings.nextOrderNum = 1001;
   if (!settings.sessionEpoch || isNaN(Number(settings.sessionEpoch))) settings.sessionEpoch = 1;
 
-  return { items, defaultBasket, orders, settings };
+  return { items, defaultBasket, orders, customers, otpChallenges, settings };
 }
 
 function createStorageAdapter(customFilePath) {
@@ -264,6 +287,74 @@ function createHandler(options = {}) {
   function cookieFlags(req) {
     const isHttps = req.headers["x-forwarded-proto"] === "https";
     return `HttpOnly; Path=/; SameSite=Lax${isHttps ? "; Secure" : ""}`;
+  }
+
+  const CUSTOMER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+  function normalizePhone(raw) {
+    let digits = String(raw || "").replace(/\D/g, "");
+    if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
+    else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+    return digits;
+  }
+
+  function hashPassword(password) {
+    const salt = crypto.randomBytes(12).toString("hex");
+    const derived = crypto.scryptSync(String(password), salt, 32).toString("hex");
+    return `${salt}:${derived}`;
+  }
+
+  function verifyPassword(password, stored) {
+    if (!stored || !stored.includes(":")) return false;
+    const [salt, hex] = stored.split(":");
+    const derived = crypto.scryptSync(String(password), salt, 32);
+    const expected = Buffer.from(hex, "hex");
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
+
+  function customerSecret(settings) {
+    return process.env.SESSION_SECRET || ("ps-cust-secret-" + String(settings.adminPin || "1234") + "-v2");
+  }
+
+  function signCustomerToken(customerId, settings) {
+    const exp = Date.now() + CUSTOMER_TTL_MS;
+    const payload = `${customerId}.${exp}`;
+    const sig = crypto.createHmac("sha256", customerSecret(settings)).update(payload).digest("hex");
+    return `${payload}.${sig}`;
+  }
+
+  function getCustomerFromReq(req, store) {
+    const tok = req.headers["x-customer-token"] || parseCookies(req).ps_customer_session;
+    if (!tok || typeof tok !== "string") return null;
+    const parts = tok.split(".");
+    if (parts.length !== 3) return null;
+    const [custId, expStr, sig] = parts;
+    const exp = Number(expStr);
+    if (!custId || !exp || exp < Date.now()) return null;
+    const expected = crypto.createHmac("sha256", customerSecret(store.settings)).update(`${custId}.${expStr}`).digest("hex");
+    if (sig.length !== expected.length) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+    return store.customers.find(c => c.id === custId) || null;
+  }
+
+  function publicCustomer(c) {
+    if (!c) return null;
+    return {
+      id: c.id,
+      name: c.name,
+      phone: c.phone,
+      phoneVerified: Boolean(c.phoneVerified),
+      address: c.address || ""
+    };
+  }
+
+  function customerOrdersFor(store, cust, clientId) {
+    return store.orders.filter(o => {
+      if (cust && o.customerId && o.customerId === cust.id) return true;
+      if (clientId && o.clientId === clientId) return true;
+      return false;
+    });
   }
 
   function json(res, status, payload, extraHeaders = {}) {
@@ -409,18 +500,151 @@ function createHandler(options = {}) {
       // --- Bootstrap ---
       if (method === "GET" && pathname === "/api/bootstrap") {
         const admin = isAdminReq(req, store);
+        const cust = getCustomerFromReq(req, store);
         const clientId = parsedUrl.searchParams.get("clientId") || "";
-        const orders = admin
-          ? store.orders
-          : store.orders.filter(o => clientId && o.clientId === clientId);
+        const orders = admin ? store.orders : customerOrdersFor(store, cust, clientId);
         return json(res, 200, {
           role: admin ? "admin" : "buyer",
+          customer: publicCustomer(cust),
           items: store.items,
           defaultBasket: store.defaultBasket,
           orders,
           unseenCount: admin ? unseenOrderCount(store) : 0,
           settings: admin ? store.settings : publicSettings(store)
         });
+      }
+
+      // --- Customer Auth & Remember Me ---
+      if (method === "POST" && pathname === "/api/customer/register") {
+        const body = await readBody(req);
+        const name = String(body.name || "").trim();
+        const phone = normalizePhone(body.phone);
+        const password = String(body.password || "");
+        if (!name) return json(res, 400, { error: "Full name is required" });
+        if (phone.length < 10 || phone.length > 15) return json(res, 400, { error: "Enter a valid 10-digit mobile number" });
+        if (password.length < 4) return json(res, 400, { error: "Password must be at least 4 characters" });
+        if (store.customers.some(c => c.phone === phone)) {
+          return json(res, 409, { error: "Account already exists for this mobile number. Please login." });
+        }
+        const cust = {
+          id: "cust-" + uid(),
+          name,
+          phone,
+          passwordHash: hashPassword(password),
+          phoneVerified: false,
+          address: String(body.address || "").trim(),
+          createdAt: new Date().toISOString()
+        };
+        store.customers.push(cust);
+        await storage.save(store);
+        const token = signCustomerToken(cust.id, store.settings);
+        return json(
+          res,
+          201,
+          { ok: true, customer: publicCustomer(cust), orders: [] },
+          { "Set-Cookie": `ps_customer_session=${encodeURIComponent(token)}; Max-Age=2592000; ${cookieFlags(req)}` }
+        );
+      }
+
+      if (method === "POST" && pathname === "/api/customer/login") {
+        const body = await readBody(req);
+        const phone = normalizePhone(body.phone);
+        const password = String(body.password || "");
+        const cust = store.customers.find(c => c.phone === phone);
+        if (!cust || !verifyPassword(password, cust.passwordHash)) {
+          return json(res, 401, { error: "Invalid mobile number or password" });
+        }
+        const token = signCustomerToken(cust.id, store.settings);
+        const clientId = String(body.clientId || "");
+        return json(
+          res,
+          200,
+          { ok: true, customer: publicCustomer(cust), orders: customerOrdersFor(store, cust, clientId) },
+          { "Set-Cookie": `ps_customer_session=${encodeURIComponent(token)}; Max-Age=2592000; ${cookieFlags(req)}` }
+        );
+      }
+
+      if (method === "POST" && pathname === "/api/customer/logout") {
+        return json(
+          res,
+          200,
+          { ok: true },
+          { "Set-Cookie": `ps_customer_session=; Max-Age=0; ${cookieFlags(req)}` }
+        );
+      }
+
+      // --- Mobile OTP Verification ---
+      if (method === "POST" && pathname === "/api/otp/send") {
+        const cust = getCustomerFromReq(req, store);
+        if (!cust) return json(res, 401, { error: "Please login or create a customer account first" });
+        const body = await readBody(req);
+        const phone = normalizePhone(body.phone || cust.phone);
+        if (phone.length < 10 || phone.length > 15) {
+          return json(res, 400, { error: "Enter a valid 10-digit mobile number" });
+        }
+        const code = String(crypto.randomInt(100000, 999999));
+        const codeHash = crypto.createHash("sha256").update(`${cust.id}:${phone}:${code}`).digest("hex");
+        store.otpChallenges = store.otpChallenges.filter(ch => !(ch.customerId === cust.id && ch.phone === phone));
+        store.otpChallenges.push({
+          id: uid(),
+          customerId: cust.id,
+          phone,
+          codeHash,
+          attempts: 0,
+          expiresAt: Date.now() + 5 * 60 * 1000
+        });
+        await storage.save(store);
+
+        // Optional external SMS webhook support if configured
+        let smsDelivered = false;
+        if (process.env.SMS_WEBHOOK_URL) {
+          try {
+            await fetch(process.env.SMS_WEBHOOK_URL, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ phone, code, message: `Your EVERYDAY BASKET OTP is ${code}` })
+            });
+            smsDelivered = true;
+          } catch (e) {}
+        }
+
+        const payload = { ok: true, phone, expiresInSeconds: 300 };
+        if (!smsDelivered) payload.demoOtp = code;
+        return json(res, 200, payload);
+      }
+
+      if (method === "POST" && pathname === "/api/otp/verify") {
+        const cust = getCustomerFromReq(req, store);
+        if (!cust) return json(res, 401, { error: "Please login or create a customer account first" });
+        const body = await readBody(req);
+        const phone = normalizePhone(body.phone || cust.phone);
+        const code = String(body.otp || "").trim();
+        if (!/^\d{6}$/.test(code)) return json(res, 400, { error: "Enter the 6-digit OTP" });
+
+        const ch = store.otpChallenges.find(x => x.customerId === cust.id && x.phone === phone);
+        if (!ch || ch.expiresAt < Date.now()) {
+          return json(res, 400, { error: "OTP expired or not requested. Please resend OTP." });
+        }
+        if (ch.attempts >= 5) {
+          return json(res, 429, { error: "Too many wrong OTP attempts. Please request a new OTP." });
+        }
+        const expectedHash = crypto.createHash("sha256").update(`${cust.id}:${phone}:${code}`).digest("hex");
+        if (ch.codeHash !== expectedHash) {
+          ch.attempts += 1;
+          await storage.save(store);
+          return json(res, 400, { error: "Incorrect OTP. Please try again." });
+        }
+
+        // OTP matched: mark mobile verified on customer record
+        if (cust.phone !== phone) {
+          const taken = store.customers.find(x => x.id !== cust.id && x.phone === phone);
+          if (taken) return json(res, 409, { error: "This mobile number is registered to another account" });
+          cust.phone = phone;
+        }
+        cust.phoneVerified = true;
+        store.otpChallenges = store.otpChallenges.filter(x => x.id !== ch.id);
+        await storage.save(store);
+        return json(res, 200, { ok: true, customer: publicCustomer(cust) });
       }
 
       // --- Admin Auth ---
@@ -529,17 +753,24 @@ function createHandler(options = {}) {
       // --- Orders API ---
       if (method === "GET" && pathname === "/api/orders") {
         const admin = isAdminReq(req, store);
+        const cust = getCustomerFromReq(req, store);
         const clientId = parsedUrl.searchParams.get("clientId") || "";
-        const orders = admin
-          ? store.orders
-          : store.orders.filter(o => clientId && o.clientId === clientId);
+        const orders = admin ? store.orders : customerOrdersFor(store, cust, clientId);
         return json(res, 200, { orders, unseenCount: admin ? unseenOrderCount(store) : 0 });
       }
 
       if (method === "POST" && pathname === "/api/orders") {
+        const cust = getCustomerFromReq(req, store);
+        if (!cust) {
+          return json(res, 401, { error: "Please login or create a customer account before placing an order" });
+        }
         const body = await readBody(req);
-        const customerName = String(body.customerName || "").trim();
+        const customerName = String(body.customerName || cust.name || "").trim();
         if (!customerName) return json(res, 400, { error: "Customer name is required" });
+        const phone = normalizePhone(body.customerPhone || cust.phone);
+        if (!cust.phoneVerified || cust.phone !== phone) {
+          return json(res, 400, { error: "Please verify your mobile number with OTP before ordering" });
+        }
         const fulfillment = body.fulfillment === "Delivery" ? "Delivery" : "Pickup";
         const address = String(body.address || "").trim();
         if (fulfillment === "Delivery" && !address) {
@@ -570,20 +801,27 @@ function createHandler(options = {}) {
         }
         if (!lines.length) return json(res, 400, { error: "No valid store items in order" });
 
+        if (address && address !== cust.address) cust.address = address;
+        if (customerName && customerName !== cust.name) cust.name = customerName;
+
         const orderNum = store.settings.nextOrderNum++;
         const finalTotal = Math.round(total * 100) / 100;
         const order = {
           id: "ORD-" + orderNum,
           clientId: String(body.clientId || ""),
+          customerId: cust.id,
           createdAt: new Date().toISOString(),
           updatedAt: null,
           modifiedByAdmin: false,
           customerName,
-          customerPhone: String(body.customerPhone || "").trim(),
+          customerPhone: phone,
+          phoneVerified: true,
           fulfillment,
           address,
           notes: String(body.notes || "").trim(),
           adminNote: "",
+          cancelledBy: "",
+          cancelReason: "",
           basketName: String(body.basketName || "Basket"),
           status: "Pending",
           adminSeen: false,
@@ -599,7 +837,7 @@ function createHandler(options = {}) {
         broadcastAdmin("new_order", { order, unseenCount: unseenOrderCount(store) });
         broadcastPublic("order_created", { orderId: order.id, clientId: order.clientId });
 
-        return json(res, 201, { order });
+        return json(res, 201, { order, customer: publicCustomer(cust) });
       }
 
       if (method === "POST" && pathname === "/api/orders/mark-seen") {
@@ -608,6 +846,35 @@ function createHandler(options = {}) {
         await storage.save(store);
         broadcastAdmin("orders_seen", { unseenCount: 0 });
         return json(res, 200, { ok: true, unseenCount: 0 });
+      }
+
+      if (method === "POST" && pathname.startsWith("/api/orders/") && pathname.endsWith("/cancel")) {
+        const id = decodeURIComponent(pathname.slice("/api/orders/".length, -"/cancel".length));
+        const body = await readBody(req);
+        const cust = getCustomerFromReq(req, store);
+        const clientId = String(body.clientId || "");
+        const idx = store.orders.findIndex(o => o.id === id);
+        if (idx === -1) return json(res, 404, { error: "Order not found" });
+        const o = store.orders[idx];
+        const ownsOrder = (cust && o.customerId && o.customerId === cust.id) || (clientId && o.clientId === clientId);
+        if (!ownsOrder && !isAdminReq(req, store)) {
+          return json(res, 403, { error: "You can only cancel your own orders" });
+        }
+        if (o.status === "Cancelled") {
+          return json(res, 400, { error: "Order is already cancelled" });
+        }
+        if (o.status !== "Pending" && o.status !== "Confirmed") {
+          return json(res, 400, { error: `Order cannot be cancelled once it is ${o.status}` });
+        }
+        o.status = "Cancelled";
+        o.cancelledBy = "customer";
+        o.cancelReason = String(body.reason || "Cancelled by customer").trim();
+        o.updatedAt = new Date().toISOString();
+        o.adminSeen = false;
+        await storage.save(store);
+        broadcastPublic("order_updated", { order: o });
+        broadcastAdmin("order_updated", { order: o, unseenCount: unseenOrderCount(store) });
+        return json(res, 200, { order: o });
       }
 
       if (pathname.startsWith("/api/orders/")) {

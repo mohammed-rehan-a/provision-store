@@ -161,6 +161,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       <button class="btn ghost sm" id="sound-btn" hidden title="Toggle order notification sound"></button>
       <button class="btn ghost sm" id="theme-btn" title="Switch theme">Theme: Auto</button>
       <span class="role-pill buyer" id="role-badge">Buyer Mode</span>
+      <button class="btn ghost sm" id="cust-btn">Customer Login</button>
       <button class="btn sm" id="role-btn">Admin Login</button>
     </div>
   </div>
@@ -213,6 +214,7 @@ let state={
   items:[],
   baskets:[],
   orders:[],
+  customer:null,
   unseenCount:0,
   settings:{
     storeName:"My Provision Store",
@@ -494,6 +496,7 @@ function updateChrome(){
     :(state.settings.storeSubtitle||"Browse items, build baskets, and place your order.");
 
   const badge=document.getElementById("role-badge");
+  const cbtn=document.getElementById("cust-btn");
   const rbtn=document.getElementById("role-btn");
   const bell=document.getElementById("notif-bell");
   const sbtn=document.getElementById("sound-btn");
@@ -501,6 +504,7 @@ function updateChrome(){
   if(isAdmin()){
     badge.innerHTML=`<span class="live-dot${adminStreamConnected?"":" off"}" title="${adminStreamConnected?"Live order alerts connected":"Reconnecting"}"></span> Admin Mode`;
     badge.className="role-pill admin";
+    cbtn.hidden=true;
     rbtn.textContent="Switch to Buyer";
     rbtn.className="btn ghost sm";
 
@@ -513,6 +517,15 @@ function updateChrome(){
   }else{
     badge.textContent="Buyer Mode";
     badge.className="role-pill buyer";
+    cbtn.hidden=false;
+    if(state.customer){
+      const firstName=state.customer.name.split(/\s+/)[0]||"Account";
+      cbtn.textContent=`👤 ${firstName}${state.customer.phoneVerified?" ✓":""}`;
+      cbtn.className="btn ghost sm";
+    }else{
+      cbtn.textContent="Customer Login";
+      cbtn.className="btn ghost sm";
+    }
     rbtn.textContent="Admin Login";
     rbtn.className="btn sm";
     bell.hidden=true;
@@ -723,6 +736,7 @@ async function syncNow(){
       const data=await api(`/api/bootstrap?clientId=${encodeURIComponent(clientId)}`);
       const prevMap=new Map(state.orders.map(o=>[o.id,{status:o.status,updatedAt:o.updatedAt}]));
       state.items=data.items||state.items;
+      state.customer=data.customer||null;
       state.orders=data.orders||[];
       state.settings=Object.assign({},state.settings,data.settings||{});
       pruneBasketsToCatalog();
@@ -752,6 +766,7 @@ async function bootstrap(){
   try{
     const data=await api(`/api/bootstrap?clientId=${encodeURIComponent(clientId)}`);
     role=data.role==="admin"?"admin":"buyer";
+    state.customer=data.customer||null;
     state.items=data.items||[];
     state.orders=data.orders||[];
     state.orders.forEach(o=>notifiedOrderIds.add(o.id));
@@ -795,6 +810,11 @@ document.getElementById("sound-btn").onclick=()=>{
   if(soundEnabled) playOrderChime();
   else stopOrderBell();
   updateChrome();
+};
+
+document.getElementById("cust-btn").onclick=()=>{
+  if(state.customer) openCustomerAccountModal();
+  else openCustomerAuthModal("login");
 };
 
 document.getElementById("role-btn").onclick=async()=>{
@@ -1332,31 +1352,172 @@ function renderBaskets(){
   document.getElementById("b-order").onclick=()=>{if(b.lines.length) openCheckoutModal(b)};
 }
 
+function normPhone(raw){
+  let d=String(raw||"").replace(/\D/g,"");
+  if(d.length===12&&d.startsWith("91")) d=d.slice(2);
+  else if(d.length===11&&d.startsWith("0")) d=d.slice(1);
+  return d;
+}
+
+function openCustomerAuthModal(initialMode="login",onSuccess=null){
+  let mode=initialMode==="create"?"create":"login";
+  const root=document.getElementById("modal-root");
+  const draw=()=>{
+    root.innerHTML=`
+    <div class="modal-backdrop" id="m-bg">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ca-title">
+        <h2 id="ca-title">${mode==="login"?"Customer Login":"Create Customer Account"}</h2>
+        <div class="tabs" style="margin:10px 0 12px">
+          <button type="button" id="ca-tab-login" aria-selected="${mode==="login"}">Login</button>
+          <button type="button" id="ca-tab-create" aria-selected="${mode==="create"}">Create Account</button>
+        </div>
+        ${mode==="create"?`
+          <div class="field">
+            <label for="ca-name">Full Name *</label>
+            <input id="ca-name" placeholder="Enter your name">
+          </div>`:""}
+        <div class="field">
+          <label for="ca-phone">Mobile Number *</label>
+          <input id="ca-phone" type="tel" inputmode="tel" placeholder="10-digit mobile number">
+        </div>
+        <div class="field">
+          <label for="ca-pass">Password *</label>
+          <input id="ca-pass" type="password" placeholder="${mode==="create"?"Minimum 4 characters":"Enter password"}">
+        </div>
+        ${mode==="create"?`
+          <div class="field">
+            <label for="ca-addr">Default Delivery Address (optional)</label>
+            <input id="ca-addr" placeholder="House no., street, landmark">
+          </div>`:""}
+        <div class="unit" style="margin-bottom:10px">Your account stays signed in automatically on this device.</div>
+        <div class="row" style="justify-content:flex-end">
+          <button type="button" class="btn ghost" id="ca-cancel">Cancel</button>
+          <button type="button" class="btn" id="ca-submit">${mode==="login"?"Login":"Create Account"}</button>
+        </div>
+      </div>
+    </div>`;
+    document.getElementById("ca-tab-login").onclick=()=>{mode="login";draw()};
+    document.getElementById("ca-tab-create").onclick=()=>{mode="create";draw()};
+    document.getElementById("ca-cancel").onclick=closeModal;
+    document.getElementById("m-bg").onclick=e=>{if(e.target.id==="m-bg")closeModal()};
+
+    const submit=async()=>{
+      const btn=document.getElementById("ca-submit");
+      btn.disabled=true;
+      try{
+        const phone=document.getElementById("ca-phone").value.trim();
+        const password=document.getElementById("ca-pass").value;
+        let data;
+        if(mode==="create"){
+          data=await api("/api/customer/register",{
+            method:"POST",
+            body:{
+              name:document.getElementById("ca-name").value.trim(),
+              phone,
+              password,
+              address:document.getElementById("ca-addr").value.trim()
+            }
+          });
+        }else{
+          data=await api("/api/customer/login",{
+            method:"POST",
+            body:{phone,password,clientId}
+          });
+        }
+        state.customer=data.customer;
+        if(Array.isArray(data.orders)) state.orders=data.orders;
+        closeModal();
+        updateChrome();
+        if(tab==="orders") renderOrders();
+        toast(mode==="create"?"Account created & remembered!":"Welcome back, "+state.customer.name);
+        if(typeof onSuccess==="function") onSuccess();
+      }catch(err){
+        btn.disabled=false;
+        toast(err.message||"Authentication failed");
+      }
+    };
+    document.getElementById("ca-submit").onclick=submit;
+    document.getElementById("ca-pass").onkeydown=e=>{if(e.key==="Enter")submit()};
+    const focusEl=document.getElementById(mode==="create"?"ca-name":"ca-phone");
+    if(focusEl) focusEl.focus();
+  };
+  draw();
+}
+
+function openCustomerAccountModal(){
+  const c=state.customer;
+  if(!c){openCustomerAuthModal("login");return}
+  const root=document.getElementById("modal-root");
+  root.innerHTML=`
+  <div class="modal-backdrop" id="m-bg">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="acc-title">
+      <h2 id="acc-title">Customer Account</h2>
+      <div class="order-card" style="margin:10px 0">
+        <div><b>${esc(c.name)}</b></div>
+        <div class="unit" style="margin-top:4px">Mobile: ${esc(c.phone)} ${c.phoneVerified?'<span class="tag ok">✓ OTP Verified</span>':'<span class="tag">OTP Not Verified</span>'}</div>
+        ${c.address?`<div class="unit" style="margin-top:4px">Address: ${esc(c.address)}</div>`:""}
+      </div>
+      <div class="row" style="justify-content:space-between;margin-top:14px">
+        <button type="button" class="btn danger sm" id="acc-logout">Logout</button>
+        <button type="button" class="btn" id="acc-close">Close</button>
+      </div>
+    </div>
+  </div>`;
+  document.getElementById("acc-close").onclick=closeModal;
+  document.getElementById("m-bg").onclick=e=>{if(e.target.id==="m-bg")closeModal()};
+  document.getElementById("acc-logout").onclick=async()=>{
+    try{await api("/api/customer/logout",{method:"POST"})}catch(e){}
+    state.customer=null;
+    const ordData=await api(`/api/orders?clientId=${encodeURIComponent(clientId)}`).catch(()=>({orders:[]}));
+    state.orders=ordData.orders||[];
+    closeModal();
+    updateChrome();
+    if(tab==="orders") renderOrders();
+    toast("Logged out");
+  };
+}
+
 function openCheckoutModal(b){
+  if(!state.customer){
+    openCustomerAuthModal("create",()=>openCheckoutModal(b));
+    return;
+  }
+  const c=state.customer;
   const {total,missing}=basketTotals(b);
+  let otpSentForPhone="";
+  let demoOtpCode="";
+
   const root=document.getElementById("modal-root");
   root.innerHTML=`
   <div class="modal-backdrop" id="m-bg">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="c-title">
       <h2 id="c-title">Place Order — ${esc(b.name)}</h2>
-      <div class="field">
-        <label for="o-cname">Your Name *</label>
-        <input id="o-cname" placeholder="Enter your name" required>
+      <div class="info between" style="margin-bottom:10px">
+        <span>Signed in as <b>${esc(c.name)}</b></span>
+        <button type="button" class="btn ghost sm" id="c-switch-acc">Switch Account</button>
       </div>
       <div class="field">
-        <label for="o-phone">Phone Number</label>
-        <input id="o-phone" type="tel" inputmode="tel" placeholder="Optional, for order updates">
+        <label for="o-cname">Your Name *</label>
+        <input id="o-cname" value="${esc(c.name)}" placeholder="Enter your name" required>
+      </div>
+      <div class="field">
+        <label for="o-phone">Mobile Number (OTP Verification Required) *</label>
+        <div class="row">
+          <input id="o-phone" class="grow" type="tel" inputmode="tel" value="${esc(c.phone)}" placeholder="10-digit mobile number">
+          <button type="button" class="btn sm" id="otp-send-btn">Send OTP</button>
+        </div>
+        <div id="otp-box" style="margin-top:8px"></div>
       </div>
       <div class="field">
         <label for="o-fulfill">Order Type</label>
         <select id="o-fulfill">
           <option value="Pickup">Store Pickup</option>
-          <option value="Delivery">Home Delivery</option>
+          <option value="Delivery"${c.address?" selected":""}>Home Delivery</option>
         </select>
       </div>
-      <div class="field" id="o-addr-wrap" hidden>
+      <div class="field" id="o-addr-wrap"${c.address?"":" hidden"}>
         <label for="o-addr">Delivery Address</label>
-        <textarea id="o-addr" rows="2" placeholder="House no., street, landmark"></textarea>
+        <textarea id="o-addr" rows="2" placeholder="House no., street, landmark">${esc(c.address||"")}</textarea>
       </div>
       <div class="field">
         <label for="o-notes">Notes (optional)</label>
@@ -1374,29 +1535,103 @@ function openCheckoutModal(b){
       </div>
       ${missing?`<div class="warn">${missing} item(s) have pending rates and are not included in the estimate.</div>`:""}
       <div class="row" style="justify-content:flex-end;margin-top:14px">
-        <button class="btn ghost" id="c-cancel">Cancel</button>
-        <button class="btn gold" id="c-submit">Confirm Order</button>
+        <button type="button" class="btn ghost" id="c-cancel">Cancel</button>
+        <button type="button" class="btn gold" id="c-submit">Confirm Order</button>
       </div>
     </div>
   </div>`;
 
+  const phoneEl=document.getElementById("o-phone");
+  const sendBtn=document.getElementById("otp-send-btn");
+  const otpBox=document.getElementById("otp-box");
+  const submitBtn=document.getElementById("c-submit");
   const fulfillEl=document.getElementById("o-fulfill");
   const addrWrap=document.getElementById("o-addr-wrap");
+
+  const isPhoneVerifiedNow=()=>{
+    const entered=normPhone(phoneEl.value);
+    return Boolean(state.customer&&state.customer.phoneVerified&&entered&&state.customer.phone===entered);
+  };
+
+  const refreshOtpUI=()=>{
+    const verified=isPhoneVerifiedNow();
+    submitBtn.disabled=!verified;
+    if(verified){
+      sendBtn.textContent="Verified ✓";
+      sendBtn.disabled=true;
+      otpBox.innerHTML=`<span class="tag ok">✓ Mobile number verified via OTP</span>`;
+      return;
+    }
+    sendBtn.disabled=false;
+    sendBtn.textContent=otpSentForPhone===normPhone(phoneEl.value)?"Resend OTP":"Send OTP";
+    if(otpSentForPhone&&otpSentForPhone===normPhone(phoneEl.value)){
+      otpBox.innerHTML=`
+      <div class="row">
+        <input id="otp-code" class="grow" inputmode="numeric" maxlength="6" placeholder="Enter 6-digit OTP">
+        <button type="button" class="btn sm" id="otp-verify-btn">Verify OTP</button>
+      </div>
+      ${demoOtpCode?`<div class="store-note">SMS Preview (Demo OTP): <b>${esc(demoOtpCode)}</b></div>`:`<div class="unit" style="margin-top:4px">Enter the 6-digit OTP sent to your mobile.</div>`}`;
+      const vBtn=document.getElementById("otp-verify-btn");
+      const codeEl=document.getElementById("otp-code");
+      const doVerify=async()=>{
+        vBtn.disabled=true;
+        try{
+          const data=await api("/api/otp/verify",{
+            method:"POST",
+            body:{phone:phoneEl.value.trim(),otp:codeEl.value.trim()}
+          });
+          state.customer=data.customer;
+          demoOtpCode="";
+          updateChrome();
+          refreshOtpUI();
+          toast("Mobile number verified!");
+        }catch(err){
+          vBtn.disabled=false;
+          toast(err.message||"OTP verification failed");
+        }
+      };
+      vBtn.onclick=doVerify;
+      codeEl.onkeydown=e=>{if(e.key==="Enter")doVerify()};
+      codeEl.focus();
+    }else{
+      otpBox.innerHTML=`<div class="warn" style="margin-top:0">Verify your mobile number with OTP to enable order confirmation.</div>`;
+    }
+  };
+
+  sendBtn.onclick=async()=>{
+    sendBtn.disabled=true;
+    try{
+      const data=await api("/api/otp/send",{
+        method:"POST",
+        body:{phone:phoneEl.value.trim()}
+      });
+      otpSentForPhone=data.phone;
+      demoOtpCode=data.demoOtp||"";
+      refreshOtpUI();
+      toast(demoOtpCode?`OTP ready: ${demoOtpCode}`:"OTP sent to your mobile");
+    }catch(err){
+      sendBtn.disabled=false;
+      toast(err.message||"Could not send OTP");
+    }
+  };
+
+  phoneEl.oninput=()=>refreshOtpUI();
   fulfillEl.onchange=()=>{addrWrap.hidden=fulfillEl.value!=="Delivery"};
-  document.getElementById("o-cname").focus();
+  document.getElementById("c-switch-acc").onclick=()=>openCustomerAuthModal("login",()=>openCheckoutModal(b));
   document.getElementById("c-cancel").onclick=closeModal;
   document.getElementById("m-bg").onclick=e=>{if(e.target.id==="m-bg")closeModal()};
+  refreshOtpUI();
 
-  document.getElementById("c-submit").onclick=async()=>{
-    const btn=document.getElementById("c-submit");
-    btn.disabled=true;
+  submitBtn.onclick=async()=>{
+    if(!isPhoneVerifiedNow()){toast("Please verify your mobile number with OTP first");return}
+    submitBtn.disabled=true;
     try{
       const data=await api("/api/orders",{
         method:"POST",
         body:{
           clientId,
           customerName:document.getElementById("o-cname").value.trim(),
-          customerPhone:document.getElementById("o-phone").value.trim(),
+          customerPhone:phoneEl.value.trim(),
           fulfillment:fulfillEl.value,
           address:document.getElementById("o-addr").value.trim(),
           notes:document.getElementById("o-notes").value.trim(),
@@ -1404,6 +1639,7 @@ function openCheckoutModal(b){
           lines:b.lines
         }
       });
+      if(data.customer) state.customer=data.customer;
       if(!state.orders.some(o=>o.id===data.order.id)) state.orders.unshift(data.order);
       if(document.getElementById("o-clear").checked){
         b.lines=[];
@@ -1413,7 +1649,7 @@ function openCheckoutModal(b){
       setTab("orders");
       toast(`Order ${data.order.id} sent to store!`);
     }catch(err){
-      btn.disabled=false;
+      submitBtn.disabled=false;
       toast(err.message||"Failed to place order");
     }
   };
@@ -1483,6 +1719,7 @@ function renderOrders(){
             </div>`).join("")}
           ${o.notes?`<div class="unit" style="margin-top:4px">Customer Note: ${esc(o.notes)}</div>`:""}
           ${o.adminNote?`<div class="store-note"><b>Store Update:</b> ${esc(o.adminNote)}</div>`:""}
+          ${o.status==="Cancelled"&&o.cancelledBy==="customer"?`<div class="unit" style="margin-top:4px;color:var(--red)">Cancelled by customer</div>`:""}
         </div>
         <div class="between">
           <div>
@@ -1492,6 +1729,7 @@ function renderOrders(){
           </div>
           <div class="row no-print">
             ${admin?`<button class="btn sm" data-oedit="${o.id}">Edit Order</button>`:""}
+            ${!admin&&(o.status==="Pending"||o.status==="Confirmed")?`<button class="btn danger sm" data-ocancel="${o.id}">Cancel Order</button>`:""}
             <button class="btn ghost sm" data-ocopy="${o.id}">Copy Receipt</button>
             <button class="btn ghost sm" data-oreorder="${o.id}">Reorder</button>
             ${admin?`<button class="btn danger sm" data-odel="${o.id}">Delete</button>`:""}
@@ -1570,6 +1808,32 @@ function renderOrders(){
       };
     });
   }
+
+  document.querySelectorAll("[data-ocancel]").forEach(btn=>{
+    btn.onclick=async()=>{
+      if(btn.dataset.armed==="1"){
+        btn.disabled=true;
+        try{
+          const data=await api(`/api/orders/${encodeURIComponent(btn.dataset.ocancel)}/cancel`,{
+            method:"POST",
+            body:{clientId}
+          });
+          const idx=state.orders.findIndex(x=>x.id===data.order.id);
+          if(idx>-1) state.orders[idx]=data.order;
+          updateChrome();
+          renderOrders();
+          toast(`Order ${data.order.id} cancelled`);
+        }catch(err){
+          btn.disabled=false;
+          toast(err.message||"Could not cancel order");
+        }
+      }else{
+        btn.dataset.armed="1";
+        btn.textContent="Confirm Cancel?";
+        setTimeout(()=>{if(document.body.contains(btn)&&btn.dataset.armed==="1"){delete btn.dataset.armed;btn.textContent="Cancel Order"}},2500);
+      }
+    };
+  });
 
   document.querySelectorAll("[data-ocopy]").forEach(btn=>{
     btn.onclick=()=>{
