@@ -319,7 +319,13 @@ function createHandler(options = {}) {
     try {
       // Static files first (no storage read needed)
       if (method === "GET" && !pathname.startsWith("/api/")) {
-        const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+        if (pathname === "/" || pathname === "/index.html") {
+          const indexPath = path.join(ROOT_DIR, "index.html");
+          res.writeHead(200, { "Content-Type": MIME[".html"] });
+          fs.createReadStream(indexPath).pipe(res);
+          return;
+        }
+        const rel = pathname.replace(/^\/+/, "");
         const resolved = path.resolve(ROOT_DIR, rel);
         if (!resolved.startsWith(ROOT_DIR) || resolved.startsWith(DATA_DIR) || resolved.includes("server.js")) {
           res.writeHead(403);
@@ -683,4 +689,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createAppServer, createHandler };
+const defaultApp = createHandler();
+defaultApp.createAppServer = createAppServer;
+defaultApp.createHandler = createHandler;
+module.exports = defaultApp;
