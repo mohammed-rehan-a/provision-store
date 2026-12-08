@@ -89,16 +89,30 @@ function normalizeStore(raw) {
         id: String(o.id || "ORD-" + uid()),
         clientId: String(o.clientId || ""),
         createdAt: o.createdAt || new Date().toISOString(),
+        updatedAt: o.updatedAt || null,
+        modifiedByAdmin: Boolean(o.modifiedByAdmin),
         customerName: String(o.customerName || "Customer"),
         customerPhone: String(o.customerPhone || ""),
         fulfillment: o.fulfillment === "Delivery" ? "Delivery" : "Pickup",
         address: String(o.address || ""),
         notes: String(o.notes || ""),
+        adminNote: String(o.adminNote || ""),
         basketName: String(o.basketName || "Basket"),
         status: ORDER_STATUSES.includes(o.status) ? o.status : "Pending",
         adminSeen: Boolean(o.adminSeen),
-        lines: Array.isArray(o.lines) ? o.lines : [],
+        lines: Array.isArray(o.lines)
+          ? o.lines.map(l => ({
+              itemId: String(l.itemId || ""),
+              name: String(l.name || "Item"),
+              unit: String(l.unit || "kg"),
+              qty: Math.max(0.01, Number(l.qty) || 1),
+              rate: l.rate == null || l.rate === "" || isNaN(Number(l.rate)) ? null : Math.max(0, Math.round(Number(l.rate) * 100) / 100),
+              lineTotal: l.unavailable ? 0 : (l.lineTotal == null ? null : Number(l.lineTotal)),
+              unavailable: Boolean(l.unavailable)
+            }))
+          : [],
         total: Number(o.total) || 0,
+        originalTotal: o.originalTotal == null ? null : Number(o.originalTotal),
         missingRates: Number(o.missingRates) || 0
       }))
     : [];
@@ -533,26 +547,32 @@ function createHandler(options = {}) {
             unit: it.unit,
             qty,
             rate: it.rate,
-            lineTotal
+            lineTotal,
+            unavailable: false
           });
         }
         if (!lines.length) return json(res, 400, { error: "No valid store items in order" });
 
         const orderNum = store.settings.nextOrderNum++;
+        const finalTotal = Math.round(total * 100) / 100;
         const order = {
           id: "ORD-" + orderNum,
           clientId: String(body.clientId || ""),
           createdAt: new Date().toISOString(),
+          updatedAt: null,
+          modifiedByAdmin: false,
           customerName,
           customerPhone: String(body.customerPhone || "").trim(),
           fulfillment,
           address,
           notes: String(body.notes || "").trim(),
+          adminNote: "",
           basketName: String(body.basketName || "Basket"),
           status: "Pending",
           adminSeen: false,
           lines,
-          total: Math.round(total * 100) / 100,
+          total: finalTotal,
+          originalTotal: finalTotal,
           missingRates
         };
 
@@ -586,12 +606,79 @@ function createHandler(options = {}) {
             if (!ORDER_STATUSES.includes(body.status)) return json(res, 400, { error: "Invalid status" });
             o.status = body.status;
           }
+          if (body.adminNote !== undefined) {
+            o.adminNote = String(body.adminNote || "").trim();
+            o.modifiedByAdmin = true;
+            o.updatedAt = new Date().toISOString();
+          }
+          if (Array.isArray(body.lines)) {
+            if (o.originalTotal == null) o.originalTotal = o.total;
+            let total = 0;
+            let missingRates = 0;
+            const nextLines = [];
+            for (const rl of body.lines) {
+              const catItem = rl.itemId ? store.items.find(x => x.id === rl.itemId) : null;
+              const name = String(rl.name || (catItem && catItem.name) || "").trim();
+              if (!name) continue;
+              const unit = String(rl.unit || (catItem && catItem.unit) || "kg");
+              const qty = Math.round(Math.max(0.01, Number(rl.qty) || 1) * 100) / 100;
+              const unavailable = Boolean(rl.unavailable);
+              let rate = null;
+              if (rl.rate !== null && rl.rate !== undefined && String(rl.rate).trim() !== "") {
+                const parsedRate = Number(rl.rate);
+                if (!isNaN(parsedRate) && parsedRate >= 0) rate = Math.round(parsedRate * 100) / 100;
+              } else if (catItem && catItem.rate != null && rl.rate === undefined) {
+                rate = catItem.rate;
+              }
+              let lineTotal = null;
+              if (unavailable) {
+                lineTotal = 0;
+              } else if (rate == null) {
+                missingRates++;
+              } else {
+                lineTotal = Math.round(rate * qty * 100) / 100;
+                total += lineTotal;
+              }
+              nextLines.push({
+                itemId: String(rl.itemId || ""),
+                name,
+                unit,
+                qty,
+                rate,
+                lineTotal,
+                unavailable
+              });
+            }
+            if (!nextLines.length) return json(res, 400, { error: "Order must keep at least one item" });
+            o.lines = nextLines;
+            o.total = Math.round(total * 100) / 100;
+            o.missingRates = missingRates;
+            o.modifiedByAdmin = true;
+            o.updatedAt = new Date().toISOString();
+          }
+
+          let catalogChanged = false;
+          if (Array.isArray(body.markOutOfStockIds) && body.markOutOfStockIds.length) {
+            const oosSet = new Set(body.markOutOfStockIds.map(String));
+            store.items.forEach(it => {
+              if (oosSet.has(it.id) && it.inStock) {
+                it.inStock = false;
+                catalogChanged = true;
+              }
+            });
+          }
+
           if (body.adminSeen !== undefined) o.adminSeen = Boolean(body.adminSeen);
           else o.adminSeen = true;
           await storage.save(store);
+          if (catalogChanged) broadcastPublic("catalog_updated", { items: store.items });
           broadcastPublic("order_updated", { order: o });
           broadcastAdmin("order_updated", { order: o, unseenCount: unseenOrderCount(store) });
-          return json(res, 200, { order: o, unseenCount: unseenOrderCount(store) });
+          return json(res, 200, {
+            order: o,
+            items: catalogChanged ? store.items : undefined,
+            unseenCount: unseenOrderCount(store)
+          });
         }
 
         if (method === "DELETE") {

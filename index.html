@@ -117,10 +117,14 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .order-card.unseen{border:2px solid var(--gold);background:var(--card)}
 .order-card:last-child{margin-bottom:0}
 .order-lines{margin:8px 0;padding:8px 0;border-top:1px dashed var(--line);border-bottom:1px dashed var(--line);font-size:14px}
-.order-line{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
+.order-line{display:flex;justify-content:space-between;gap:8px;padding:3px 0;align-items:center}
+.order-line.unavail{opacity:.65}
+.order-line.unavail .ol-name{text-decoration:line-through}
+.store-note{background:var(--gold-soft);border-radius:8px;padding:7px 10px;margin-top:6px;font-size:13px}
 
 .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.48);display:flex;align-items:center;justify-content:center;padding:16px;z-index:100}
 .modal{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;width:100%;max-width:440px;max-height:90vh;overflow-y:auto;box-shadow:0 16px 40px rgba(0,0,0,.25)}
+.modal.wide{max-width:600px}
 .modal h2{font:700 20px "Bricolage Grotesque",sans-serif;margin:0 0 8px}
 .field{margin-bottom:10px}
 .field label{display:block;font-size:13px;font-weight:600;color:var(--mute);margin-bottom:4px}
@@ -596,8 +600,12 @@ function connectPublicStream(){
       if(!upd) return;
       const idx=state.orders.findIndex(o=>o.id===upd.id);
       if(idx>-1){
+        const prev=state.orders[idx];
         state.orders[idx]=upd;
-        if(!isAdmin()) toast(`Order ${upd.id} is now ${upd.status}`);
+        if(!isAdmin()){
+          if(upd.updatedAt&&upd.updatedAt!==prev.updatedAt) toast(`Order ${upd.id} was updated by store`);
+          else if(prev.status!==upd.status) toast(`Order ${upd.id} is now ${upd.status}`);
+        }
         updateChrome();
         if(tab==="orders") renderOrders();
       }
@@ -703,14 +711,17 @@ async function syncNow(){
       }
     }else{
       const data=await api(`/api/bootstrap?clientId=${encodeURIComponent(clientId)}`);
-      const prevStatuses=new Map(state.orders.map(o=>[o.id,o.status]));
+      const prevMap=new Map(state.orders.map(o=>[o.id,{status:o.status,updatedAt:o.updatedAt}]));
       state.items=data.items||state.items;
       state.orders=data.orders||[];
       state.settings=Object.assign({},state.settings,data.settings||{});
       pruneBasketsToCatalog();
       state.orders.forEach(o=>{
-        const oldStatus=prevStatuses.get(o.id);
-        if(oldStatus&&oldStatus!==o.status) toast(`Order ${o.id} is now ${o.status}`);
+        const prev=prevMap.get(o.id);
+        if(prev){
+          if(o.updatedAt&&o.updatedAt!==prev.updatedAt) toast(`Order ${o.id} was updated by store`);
+          else if(prev.status!==o.status) toast(`Order ${o.id} is now ${o.status}`);
+        }
       });
       updateChrome();
       if(tab==="orders") renderOrders();
@@ -1404,8 +1415,11 @@ function formatDate(iso){
 }
 
 function orderReceiptText(o){
-  const lines=o.lines.map(l=>`${l.name}: ${l.qty} ${l.unit}`+(l.rate==null?" (rate pending)":` @ ${inr(l.rate)} = ${inr(l.lineTotal)}`)).join("\n");
-  return `${state.settings.storeName}\nOrder ${o.id} (${o.status})\nDate: ${formatDate(o.createdAt)}\nCustomer: ${o.customerName}${o.customerPhone?" ("+o.customerPhone+")":""}\nType: ${o.fulfillment}${o.address?" - "+o.address:""}\n---\n${lines}\n---\nTotal: ${inr(o.total)}${o.missingRates?` (+ ${o.missingRates} pending rate item(s))`:""}`;
+  const lines=o.lines.map(l=>{
+    if(l.unavailable) return `${l.name}: ${l.qty} ${l.unit} (Out of stock - excluded)`;
+    return `${l.name}: ${l.qty} ${l.unit}`+(l.rate==null?" (rate pending)":` @ ${inr(l.rate)} = ${inr(l.lineTotal)}`);
+  }).join("\n");
+  return `${state.settings.storeName}\nOrder ${o.id} (${o.status})${o.modifiedByAdmin?" [Updated by store]":""}\nDate: ${formatDate(o.createdAt)}\nCustomer: ${o.customerName}${o.customerPhone?" ("+o.customerPhone+")":""}\nType: ${o.fulfillment}${o.address?" - "+o.address:""}\n---\n${lines}\n---\nTotal: ${inr(o.total)}${o.missingRates?` (+ ${o.missingRates} pending rate item(s))`:""}${o.adminNote?`\nStore Note: ${o.adminNote}`:""}`;
 }
 
 function renderOrders(){
@@ -1440,6 +1454,7 @@ function renderOrders(){
         <div class="between">
           <div>
             ${admin&&!o.adminSeen?'<span class="tag new">NEW</span> ':""}
+            ${o.modifiedByAdmin?'<span class="tag">Updated by Store</span> ':""}
             <b>${esc(o.id)}</b> · <span>${esc(o.customerName)}</span>
             ${o.customerPhone?`<span class="unit">(${esc(o.customerPhone)})</span>`:""}
             <div class="unit">${formatDate(o.createdAt)} · ${esc(o.fulfillment)}${o.address?" — "+esc(o.address):""}</div>
@@ -1452,15 +1467,21 @@ function renderOrders(){
         </div>
         <div class="order-lines">
           ${o.lines.map(l=>`
-            <div class="order-line">
-              <span>${esc(l.name)} — ${l.qty} ${esc(l.unit)}</span>
-              <span>${l.rate==null?"rate pending":inr(l.lineTotal)}</span>
+            <div class="order-line${l.unavailable?" unavail":""}">
+              <span class="ol-name">${esc(l.name)} — ${l.qty} ${esc(l.unit)}${l.unavailable?' <span class="tag oos">Out of stock</span>':""}</span>
+              <span>${l.unavailable?"₹0":(l.rate==null?"rate pending":inr(l.lineTotal))}</span>
             </div>`).join("")}
-          ${o.notes?`<div class="unit" style="margin-top:4px">Note: ${esc(o.notes)}</div>`:""}
+          ${o.notes?`<div class="unit" style="margin-top:4px">Customer Note: ${esc(o.notes)}</div>`:""}
+          ${o.adminNote?`<div class="store-note"><b>Store Update:</b> ${esc(o.adminNote)}</div>`:""}
         </div>
         <div class="between">
-          <b>Total: ${inr(o.total)}${o.missingRates?` <span class="tag">${o.missingRates} pending</span>`:""}</b>
+          <div>
+            <b>Total: ${inr(o.total)}</b>
+            ${o.modifiedByAdmin&&o.originalTotal!=null&&o.originalTotal!==o.total?` <span class="unit" style="text-decoration:line-through">${inr(o.originalTotal)}</span>`:""}
+            ${o.missingRates?` <span class="tag">${o.missingRates} pending</span>`:""}
+          </div>
           <div class="row no-print">
+            ${admin?`<button class="btn sm" data-oedit="${o.id}">Edit Order</button>`:""}
             <button class="btn ghost sm" data-ocopy="${o.id}">Copy Receipt</button>
             <button class="btn ghost sm" data-oreorder="${o.id}">Reorder</button>
             ${admin?`<button class="btn danger sm" data-odel="${o.id}">Delete</button>`:""}
@@ -1515,6 +1536,10 @@ function renderOrders(){
       };
     });
 
+    document.querySelectorAll("[data-oedit]").forEach(btn=>{
+      btn.onclick=()=>{if(isAdmin()) openEditOrderModal(btn.dataset.oedit)};
+    });
+
     document.querySelectorAll("[data-odel]").forEach(btn=>{
       btn.onclick=async()=>{
         if(!isAdmin()) return;
@@ -1547,7 +1572,7 @@ function renderOrders(){
     btn.onclick=()=>{
       const o=state.orders.find(x=>x.id===btn.dataset.oreorder);
       if(!o) return;
-      const lines=o.lines.filter(l=>itemById(l.itemId)).map(l=>({itemId:l.itemId,qty:l.qty}));
+      const lines=o.lines.filter(l=>!l.unavailable&&itemById(l.itemId)).map(l=>({itemId:l.itemId,qty:l.qty}));
       if(!lines.length){toast("Items from this order are no longer in catalog");return}
       const nb={id:uid(),name:`Reorder ${o.id}`,lines};
       state.baskets.push(nb);
@@ -1557,6 +1582,194 @@ function renderOrders(){
       toast(`Loaded ${o.id} into a new basket`);
     };
   });
+}
+
+function openEditOrderModal(orderId){
+  if(!isAdmin()) return;
+  const o=state.orders.find(x=>x.id===orderId);
+  if(!o) return;
+
+  let draftLines=o.lines.map(l=>({
+    itemId:l.itemId||"",
+    name:l.name,
+    unit:l.unit,
+    qty:Number(l.qty)||1,
+    rate:l.rate==null?null:Number(l.rate),
+    unavailable:Boolean(l.unavailable)
+  }));
+  let draftStatus=o.status==="Pending"?"Confirmed":o.status;
+  let draftNote=o.adminNote||"";
+
+  const root=document.getElementById("modal-root");
+  root.innerHTML=`
+  <div class="modal-backdrop" id="m-bg">
+    <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="eo-title">
+      <h2 id="eo-title">Modify Order — ${esc(o.id)}</h2>
+      <p class="sub" style="margin-bottom:10px">Customer: <b>${esc(o.customerName)}</b>${o.customerPhone?" ("+esc(o.customerPhone)+")":""} · ${esc(o.fulfillment)}</p>
+      <div id="eo-lines-wrap"></div>
+      <div class="panel" style="margin:10px 0;padding:10px;background:var(--bg)">
+        <div class="unit" style="margin-bottom:6px">Add substitute or extra item</div>
+        <div class="row">
+          <select id="eo-add-item" class="grow" aria-label="Item to add">${state.items.map(i=>`<option value="${i.id}">${esc(i.name)} (${i.rate==null?"rate pending":inr(i.rate)} / ${esc(i.unit)})${i.inStock?"":" [Out of stock]"}</option>`).join("")}</select>
+          <input id="eo-add-qty" class="qty" inputmode="decimal" value="1" aria-label="Quantity to add">
+          <button type="button" class="btn sm" id="eo-add-btn">+ Add</button>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field grow">
+          <label for="eo-status">Updated Order Status</label>
+          <select id="eo-status">${ORDER_STATUSES.map(s=>`<option${s===draftStatus?" selected":""}>${s}</option>`).join("")}</select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="eo-note">Message / Reason for Customer</label>
+        <input id="eo-note" value="${esc(draftNote)}" placeholder="e.g. Toor Dal is out of stock today, removed from bill">
+      </div>
+      <div class="field">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--ink)">
+          <input type="checkbox" id="eo-sync-stock" style="width:auto" checked>
+          Also mark unavailable items as "Out of stock" in store catalog
+        </label>
+      </div>
+      <div class="total" style="margin-top:8px">
+        <span>Updated Order Total</span>
+        <b id="eo-total">₹0</b>
+      </div>
+      <div id="eo-warn"></div>
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button type="button" class="btn ghost" id="eo-cancel">Cancel</button>
+        <button type="button" class="btn gold" id="eo-save">Save &amp; Update Customer</button>
+      </div>
+    </div>
+  </div>`;
+
+  const computeTotals=()=>{
+    let total=0,missing=0;
+    draftLines.forEach(l=>{
+      if(l.unavailable) return;
+      if(l.rate==null) missing++;
+      else total+=l.rate*l.qty;
+    });
+    document.getElementById("eo-total").textContent=inr(total);
+    document.getElementById("eo-warn").innerHTML=missing?`<div class="warn">${missing} available item(s) still have pending rates.</div>`:"";
+  };
+
+  const suggestNoteIfNeeded=()=>{
+    const noteEl=document.getElementById("eo-note");
+    if(!noteEl||noteEl.dataset.edited==="1") return;
+    const oosNames=draftLines.filter(l=>l.unavailable).map(l=>l.name);
+    if(oosNames.length&&!noteEl.value.trim()){
+      noteEl.value=`Out of stock item(s) excluded: ${oosNames.join(", ")}`;
+    }
+  };
+
+  const renderDraftLines=()=>{
+    const wrap=document.getElementById("eo-lines-wrap");
+    wrap.innerHTML=draftLines.map((l,idx)=>{
+      const cat=l.itemId?itemById(l.itemId):null;
+      return `
+      <div class="item${l.unavailable?" oos":""}" style="padding:8px 0">
+        <div class="item-info">
+          <div class="name" style="${l.unavailable?"text-decoration:line-through":""}">${esc(l.name)} <span class="unit">(${esc(l.unit)})</span></div>
+          <div class="meta">
+            ${l.unavailable?'<span class="tag oos">Marked Out of Stock</span>':""}
+            ${cat&&!cat.inStock&&!l.unavailable?'<span class="tag oos">Catalog: Out of stock</span>':""}
+          </div>
+        </div>
+        <input class="qty" inputmode="decimal" data-eoq="${idx}" value="${l.qty}"${l.unavailable?" disabled":""} aria-label="Qty for ${esc(l.name)}">
+        <input class="rate${l.rate==null?" pending":""}" inputmode="decimal" data-eor="${idx}" value="${l.rate==null?"":l.rate}" placeholder="₹ rate"${l.unavailable?" disabled":""} aria-label="Rate for ${esc(l.name)}">
+        <button type="button" class="btn sm ${l.unavailable?"danger":"ghost"}" data-eooos="${idx}">${l.unavailable?"Out of Stock":"In Stock"}</button>
+        <button type="button" class="x" data-eodel="${idx}" aria-label="Remove ${esc(l.name)}">×</button>
+      </div>`;
+    }).join("");
+
+    wrap.querySelectorAll("[data-eoq]").forEach(inp=>{
+      inp.oninput=()=>{
+        const i=Number(inp.dataset.eoq);
+        const v=parseFloat(inp.value);
+        if(!isNaN(v)&&v>0){draftLines[i].qty=roundQty(v);computeTotals()}
+      };
+    });
+    wrap.querySelectorAll("[data-eor]").forEach(inp=>{
+      inp.oninput=()=>{
+        const i=Number(inp.dataset.eor);
+        const raw=inp.value.trim();
+        if(raw===""){draftLines[i].rate=null;inp.classList.add("pending");computeTotals();return}
+        const v=parseFloat(raw);
+        if(!isNaN(v)&&v>=0){draftLines[i].rate=Math.round(v*100)/100;inp.classList.remove("pending");computeTotals()}
+      };
+    });
+    wrap.querySelectorAll("[data-eooos]").forEach(btn=>{
+      btn.onclick=()=>{
+        const i=Number(btn.dataset.eooos);
+        draftLines[i].unavailable=!draftLines[i].unavailable;
+        suggestNoteIfNeeded();
+        renderDraftLines();
+      };
+    });
+    wrap.querySelectorAll("[data-eodel]").forEach(btn=>{
+      btn.onclick=()=>{
+        const i=Number(btn.dataset.eodel);
+        if(draftLines.length<=1){toast("Order must keep at least one item (mark Out of Stock or Cancel order instead)");return}
+        draftLines.splice(i,1);
+        renderDraftLines();
+      };
+    });
+    computeTotals();
+  };
+
+  document.getElementById("eo-note").oninput=e=>{e.target.dataset.edited="1"};
+  document.getElementById("eo-add-btn").onclick=()=>{
+    const sel=document.getElementById("eo-add-item");
+    const it=itemById(sel.value);
+    if(!it) return;
+    const q=parseFloat(document.getElementById("eo-add-qty").value);
+    const qty=isNaN(q)||q<=0?1:roundQty(q);
+    const existing=draftLines.find(l=>l.itemId===it.id&&!l.unavailable);
+    if(existing) existing.qty=roundQty(existing.qty+qty);
+    else draftLines.push({itemId:it.id,name:it.name,unit:it.unit,qty,rate:it.rate,unavailable:false});
+    renderDraftLines();
+  };
+
+  document.getElementById("eo-cancel").onclick=closeModal;
+  document.getElementById("m-bg").onclick=e=>{if(e.target.id==="m-bg")closeModal()};
+
+  document.getElementById("eo-save").onclick=async()=>{
+    if(!isAdmin()) return;
+    const btn=document.getElementById("eo-save");
+    btn.disabled=true;
+    const markOutOfStockIds=document.getElementById("eo-sync-stock").checked
+      ?draftLines.filter(l=>l.unavailable&&l.itemId).map(l=>l.itemId)
+      :[];
+    try{
+      const data=await api(`/api/orders/${encodeURIComponent(o.id)}`,{
+        method:"PATCH",
+        body:{
+          status:document.getElementById("eo-status").value,
+          adminNote:document.getElementById("eo-note").value.trim(),
+          lines:draftLines,
+          markOutOfStockIds,
+          adminSeen:true
+        }
+      });
+      const idx=state.orders.findIndex(x=>x.id===data.order.id);
+      if(idx>-1) state.orders[idx]=data.order;
+      if(Array.isArray(data.items)){
+        state.items=data.items;
+        pruneBasketsToCatalog();
+      }
+      state.unseenCount=Number(data.unseenCount)||0;
+      closeModal();
+      updateChrome();
+      renderOrders();
+      toast(`Order ${data.order.id} updated for customer!`);
+    }catch(err){
+      btn.disabled=false;
+      toast(err.message||"Could not update order");
+    }
+  };
+
+  renderDraftLines();
 }
 
 function renderSettings(){
