@@ -2,9 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Provision Store: Items, Baskets &amp; Orders</title>
+<title>EVERYDAY BASKET — Provision Store</title>
 <meta name="claude:search" content="A full-stack Provision Store app with Buyer and Admin modes, server persistence, and real-time Admin order notifications.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2E6B4E">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="EVERYDAY BASKET">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Hind:wght@400;500;600&display=swap">
 <style>
 :root{
@@ -148,6 +156,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       <p class="sub" id="store-sub">Browse items, build baskets, and place your order.</p>
     </div>
     <div class="controls">
+      <button class="btn gold sm" id="install-btn" title="Install EVERYDAY BASKET app" aria-label="Install EVERYDAY BASKET app">📲 EVERYDAY BASKET</button>
       <button class="bell-btn" id="notif-bell" hidden title="New order alerts"></button>
       <button class="btn ghost sm" id="sound-btn" hidden title="Toggle order notification sound"></button>
       <button class="btn ghost sm" id="theme-btn" title="Switch theme">Theme: Auto</button>
@@ -197,6 +206,7 @@ let syncTimer=null;
 let syncInFlight=false;
 let sharedAudioCtx=null;
 let activeBellMaster=null;
+let deferredInstallPrompt=null;
 const notifiedOrderIds=new Set();
 
 let state={
@@ -1863,8 +1873,79 @@ function render(){
   else if(tab==="settings") renderSettings();
 }
 
+function isStandaloneApp(){
+  try{
+    return (window.matchMedia&&window.matchMedia("(display-mode: standalone)").matches)||window.navigator.standalone===true;
+  }catch(e){return false}
+}
+
+function updateInstallBtn(){
+  const btn=document.getElementById("install-btn");
+  if(!btn) return;
+  btn.hidden=isStandaloneApp();
+}
+
+function openInstallHelpModal(){
+  const root=document.getElementById("modal-root");
+  root.innerHTML=`
+  <div class="modal-backdrop" id="m-bg">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="inst-title">
+      <h2 id="inst-title">Install EVERYDAY BASKET</h2>
+      <p class="sub" style="margin-bottom:12px">Install this app on your phone or computer for quick access and offline support:</p>
+      <div class="order-card" style="margin-bottom:10px">
+        <b>Android / Chrome / Edge</b>
+        <div class="unit" style="margin-top:4px">Tap the browser menu (<b>⋮</b> or install icon in the address bar) and choose <b>Install app</b> or <b>Add to Home screen</b>.</div>
+      </div>
+      <div class="order-card">
+        <b>iPhone / iPad (Safari)</b>
+        <div class="unit" style="margin-top:4px">Tap the <b>Share</b> button at the bottom of Safari and choose <b>Add to Home Screen</b>.</div>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button type="button" class="btn" id="inst-close">Got it</button>
+      </div>
+    </div>
+  </div>`;
+  document.getElementById("inst-close").onclick=closeModal;
+  document.getElementById("m-bg").onclick=e=>{if(e.target.id==="m-bg")closeModal()};
+}
+
+function initPWA(){
+  updateInstallBtn();
+  const btn=document.getElementById("install-btn");
+  if(btn){
+    btn.onclick=async()=>{
+      if(deferredInstallPrompt){
+        try{
+          deferredInstallPrompt.prompt();
+          const choice=await deferredInstallPrompt.userChoice;
+          if(choice&&choice.outcome==="accepted"){
+            deferredInstallPrompt=null;
+            toast("Installing EVERYDAY BASKET...");
+          }
+        }catch(e){openInstallHelpModal()}
+      }else{
+        openInstallHelpModal();
+      }
+    };
+  }
+  window.addEventListener("beforeinstallprompt",e=>{
+    e.preventDefault();
+    deferredInstallPrompt=e;
+    updateInstallBtn();
+  });
+  window.addEventListener("appinstalled",()=>{
+    deferredInstallPrompt=null;
+    updateInstallBtn();
+    toast("EVERYDAY BASKET installed!");
+  });
+  if("serviceWorker" in navigator){
+    navigator.serviceWorker.register("/sw.js").catch(()=>{});
+  }
+}
+
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)syncNow()});
 initTheme();
+initPWA();
 bootstrap();
 </script>
 </body>

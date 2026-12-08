@@ -1,7 +1,7 @@
 {
   "functions": {
     "server.js": {
-      "includeFiles": "index.html"
+      "includeFiles": "{index.html,manifest.webmanifest,sw.js,icons/**}"
     }
   }
 }

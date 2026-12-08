@@ -317,6 +317,7 @@ function createHandler(options = {}) {
 
   const MIME = {
     ".html": "text/html; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
@@ -337,6 +338,22 @@ function createHandler(options = {}) {
           const indexPath = path.join(ROOT_DIR, "index.html");
           res.writeHead(200, { "Content-Type": MIME[".html"] });
           fs.createReadStream(indexPath).pipe(res);
+          return;
+        }
+        if (pathname === "/manifest.webmanifest") {
+          const manifestPath = path.join(ROOT_DIR, "manifest.webmanifest");
+          res.writeHead(200, { "Content-Type": MIME[".webmanifest"], "Cache-Control": "public, max-age=3600" });
+          fs.createReadStream(manifestPath).pipe(res);
+          return;
+        }
+        if (pathname === "/sw.js") {
+          const swPath = path.join(ROOT_DIR, "sw.js");
+          res.writeHead(200, {
+            "Content-Type": MIME[".js"],
+            "Cache-Control": "no-cache",
+            "Service-Worker-Allowed": "/"
+          });
+          fs.createReadStream(swPath).pipe(res);
           return;
         }
         const rel = pathname.replace(/^\/+/, "");
