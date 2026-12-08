@@ -191,6 +191,7 @@ let adminStreamConnected=false;
 let latestOrderBanner=null;
 let syncTimer=null;
 let syncInFlight=false;
+let sharedAudioCtx=null;
 const notifiedOrderIds=new Set();
 
 let state={
@@ -284,29 +285,70 @@ function toast(m){
   toastTimer=setTimeout(()=>t.classList.remove("on"),2200);
 }
 
+function getAudioCtx(){
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC) return null;
+  if(!sharedAudioCtx||sharedAudioCtx.state==="closed") sharedAudioCtx=new AC();
+  if(sharedAudioCtx.state==="suspended") sharedAudioCtx.resume().catch(()=>{});
+  return sharedAudioCtx;
+}
+
+function unlockAudio(){
+  try{getAudioCtx()}catch(e){}
+}
+
+document.addEventListener("pointerdown",unlockAudio,{passive:true});
+document.addEventListener("keydown",unlockAudio,{passive:true});
+
 function playOrderChime(){
   if(!soundEnabled) return;
   try{
-    const AC=window.AudioContext||window.webkitAudioContext;
-    if(!AC) return;
-    const ctx=new AC();
-    const now=ctx.currentTime;
-    const playTone=(freq,start,dur)=>{
-      const osc=ctx.createOscillator();
-      const gain=ctx.createGain();
-      osc.type="sine";
-      osc.frequency.setValueAtTime(freq,start);
-      gain.gain.setValueAtTime(0.001,start);
-      gain.gain.exponentialRampToValueAtTime(0.18,start+0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001,start+dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start+dur);
+    const ctx=getAudioCtx();
+    if(!ctx) return;
+    const now=ctx.currentTime+0.02;
+
+    // Master limiter/compressor so the bell is loud and clear without distortion
+    const comp=ctx.createDynamicsCompressor();
+    comp.threshold.setValueAtTime(-10,now);
+    comp.knee.setValueAtTime(12,now);
+    comp.ratio.setValueAtTime(6,now);
+    comp.attack.setValueAtTime(0.002,now);
+    comp.release.setValueAtTime(0.15,now);
+
+    const master=ctx.createGain();
+    master.gain.setValueAtTime(0.95,now);
+    comp.connect(master);
+    master.connect(ctx.destination);
+
+    // Metallic bell strike: fundamental + inharmonic bell partials + crisp clapper transient
+    const strikeBell=(t,baseFreq,dur,level)=>{
+      const partials=[
+        [1.0,1.0,1.0],
+        [2.0,0.65,0.85],
+        [2.756,0.48,0.65],
+        [3.98,0.32,0.45],
+        [5.404,0.2,0.3]
+      ];
+      partials.forEach(([ratio,amp,decayScale])=>{
+        const osc=ctx.createOscillator();
+        const gain=ctx.createGain();
+        osc.type="sine";
+        osc.frequency.setValueAtTime(baseFreq*ratio,t);
+        gain.gain.setValueAtTime(0.0001,t);
+        gain.gain.linearRampToValueAtTime(amp*level,t+0.006);
+        gain.gain.exponentialRampToValueAtTime(0.0001,t+dur*decayScale);
+        osc.connect(gain);
+        gain.connect(comp);
+        osc.start(t);
+        osc.stop(t+dur*decayScale+0.03);
+      });
     };
-    playTone(880,now,0.22);
-    playTone(1174.66,now+0.16,0.34);
-    setTimeout(()=>ctx.close().catch(()=>{}),700);
+
+    // Classic loud double-ring shop counter bell: RING-RING ... RING-RING!
+    strikeBell(now,1318.5,0.55,0.55);
+    strikeBell(now+0.18,1568.0,0.65,0.62);
+    strikeBell(now+0.55,1318.5,0.55,0.55);
+    strikeBell(now+0.73,1568.0,1.15,0.7);
   }catch(e){}
 }
 
@@ -1328,6 +1370,7 @@ function renderOrders(){
       <div class="row">
         <h2 style="margin:0">${admin?"Store Orders":"My Orders"}</h2>
         ${admin&&state.unseenCount>0?`<button class="btn gold sm" id="o-mark-seen">Mark all seen (${state.unseenCount})</button>`:""}
+        ${admin?`<button class="btn ghost sm" id="o-test-bell">🔔 Test Bell</button>`:""}
         ${canAskNotif?`<button class="btn ghost sm" id="o-desktop-notif">Enable Browser Alerts</button>`:""}
       </div>
       <div class="chips" style="margin:0">
@@ -1375,6 +1418,17 @@ function renderOrders(){
 
   if(document.getElementById("o-mark-seen")){
     document.getElementById("o-mark-seen").onclick=markAllOrdersSeen;
+  }
+  if(document.getElementById("o-test-bell")){
+    document.getElementById("o-test-bell").onclick=()=>{
+      if(!soundEnabled){
+        soundEnabled=true;
+        try{localStorage.setItem(SOUND_KEY,"on")}catch(e){}
+        updateChrome();
+      }
+      playOrderChime();
+      toast("Bell ring test");
+    };
   }
   if(document.getElementById("o-desktop-notif")){
     document.getElementById("o-desktop-notif").onclick=async()=>{
